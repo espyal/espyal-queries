@@ -1,0 +1,13 @@
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: tj-actions/changed-files@v46.0.1
+      - uses: tj-actions/changed-files@v47
+      - uses: github/codeql-action/init@v3.28.3
+      - uses: actions/download-artifact@v4.1.3
+      - uses: tj-actions/changed-files@0123456789abcdef0123456789abcdef01234567
+      - uses: tj-actions/changed-files@main

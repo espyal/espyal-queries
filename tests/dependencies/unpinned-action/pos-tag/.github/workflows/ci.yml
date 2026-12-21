@@ -1,0 +1,14 @@
+on: push
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: example-org/setup-tool@v2
+      - uses: docker://example-org/linter:1.4
+      - uses: docker://example-org/linter@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - run: make
+  shared:
+    uses: example-org/workflows/.github/workflows/lint.yml@main

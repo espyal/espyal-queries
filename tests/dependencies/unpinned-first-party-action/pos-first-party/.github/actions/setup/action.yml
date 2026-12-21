@@ -1,0 +1,6 @@
+name: setup
+description: shared setup
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@main

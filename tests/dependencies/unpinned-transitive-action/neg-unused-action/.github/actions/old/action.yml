@@ -1,0 +1,6 @@
+name: old
+description: not used
+runs:
+  using: composite
+  steps:
+    - uses: example-org/setup-tool@v1

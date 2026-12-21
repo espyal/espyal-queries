@@ -1,0 +1,31 @@
+import type { EsqGraphRule } from "espyal/query";
+import { inTransitiveFile, inWorkflowFile, unpinnedUse } from "../../lib/policy.esq";
+
+export default {
+    id: "dependencies/unpinned-first-party-action",
+    kind: "graph",
+    name: "GitHub-owned action referenced by a mutable ref",
+    message: "This GitHub-owned action (actions/*, github/*) is not pinned to a full commit SHA",
+    description:
+        "The strict-set half of dependencies/unpinned-action and dependencies/unpinned-transitive-action (decision Q7): a workflow, or a local action or called workflow it reaches, references an action of a GitHub-owned organisation (actions, github) by a tag or branch. GitHub's hardening guide asks for full-SHA pins of all actions; the default set trusts the creator of these.",
+    invariant: "Every component a workflow runs is identified immutably.",
+    severity: "medium",
+    cwe: ["CWE-829", "CWE-494"],
+    taxonomy: ["T-DEP-01"],
+    context: "uses: of workflow files and of local actions or called workflows reached from them.",
+    requires: {
+        nodeTypes: ["Step", "Job", "ExternalReference", "Workflow", "Action"],
+        relationships: ["CALLS_ACTION", "CALLS_WORKFLOW", "HAS_STEP", "HAS_JOB"],
+    },
+    match: {
+        cypher: `${unpinnedUse(true)} AND (${inWorkflowFile("s")} OR ${inTransitiveFile("s")}) RETURN v.id AS id, v.value AS kind`,
+    },
+    limitations: ["Impostor commits from a fork network (T-DEP-03) are not checked: no network."],
+    remediation: "Pin to the full commit SHA of the release, with the tag as a comment, and let Dependabot update it.",
+    references: [
+        "https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions",
+        "https://docs.zizmor.sh/audits/#unpinned-uses",
+    ],
+    tags: ["supply-chain", "pinning"],
+    ruleset: ["strict"],
+} satisfies EsqGraphRule;

@@ -1,0 +1,52 @@
+import type { EsqGraphRule } from "espyal/query";
+import { str } from "../../lib/cypher.esq";
+import { ADVISORY_RANGES, ADVISORY_SNAPSHOT, lit } from "../../lib/catalogs.esq";
+import { keyValue } from "../../lib/policy.esq";
+
+// The ref as a version: `v?MAJOR[.MINOR[.PATCH]]`. A partial tag (a moving major or minor tag) spans every version it
+// can point to: [M.m.0, M.m.999999]; a branch, a SHA or a pre-release tag does not parse and is never matched.
+const VERSION = "@v?([0-9]+)(\\.([0-9]+))?(\\.([0-9]+))?$";
+const part = (n: number) => `regexp_extract(v.value, ${str(VERSION)}, ${n})`;
+const num = (x: string, empty: number) => `CASE WHEN ${x} = '' THEN ${empty} ELSE CAST(concat('0', ${x}) AS INT64) END`;
+const advisories = `[${ADVISORY_RANGES.map((a) => `{a: ${lit(a.action)}, lo: ${a.lo}, hi: ${a.hi}, g: ${str(a.ghsa)}}`).join(", ")}]`;
+
+export default {
+    id: "dependencies/known-vulnerable-action",
+    kind: "graph",
+    name: "Action version with a published security advisory",
+    message: "This uses: reference resolves to an action version that a GitHub security advisory lists as vulnerable",
+    description: `The referenced action and version fall in an affected range of the GitHub Advisory Database (ecosystem actions), from a snapshot bundled with the pack (${ADVISORY_SNAPSHOT.date}, advisory-database commit ${ADVISORY_SNAPSHOT.commit}). A full version tag inside the range is definite; a major or minor tag whose versions span affected and fixed releases is possible.`,
+    invariant: "A workflow does not run component versions with known vulnerabilities.",
+    severity: "high",
+    cwe: ["CWE-1395"],
+    taxonomy: ["T-DEP-04"],
+    context:
+        "uses: of any workflow, local action or called workflow. metadata rule set only (decision Q9): the advisory snapshot postdates the evaluation freeze.",
+    requires: {
+        nodeTypes: ["Step", "Job", "ExternalReference"],
+        relationships: ["CALLS_ACTION", "CALLS_WORKFLOW", "DERIVED_FROM", "SON", "HAS_VALUE"],
+    },
+    match: {
+        cypher: `UNWIND ${advisories} AS adv
+MATCH (s:Node)-[:CALLS_ACTION|CALLS_WORKFLOW]->(:Node {type: 'ExternalReference'}), ${keyValue("s", "uses", "v")}
+WITH adv, v, lower(v.value) AS u, ${part(1)} AS ma, ${part(3)} AS mi, ${part(5)} AS pa
+WHERE ma <> '' AND (u STARTS WITH concat(adv.a, '@') OR u STARTS WITH concat(adv.a, '/'))
+WITH adv, v, CAST(ma AS INT64) * 1000000000000 AS base, mi, pa
+WITH adv, v, base + ${num("mi", 0)} * 1000000 + ${num("pa", 0)} AS smin, base + ${num("mi", 999999)} * 1000000 + ${num("pa", 999999)} AS smax
+WHERE smin <= adv.hi AND smax >= adv.lo
+WITH v, collect(DISTINCT adv.g) AS gs, min(CASE WHEN smin >= adv.lo AND smax <= adv.hi THEN 0 ELSE 1 END) AS c
+RETURN v.id AS id, list_to_string(', ', gs) AS kind, CASE WHEN c = 0 THEN 'definite' ELSE 'possible' END AS certainty`,
+    },
+    limitations: [
+        `The advisory snapshot is dated ${ADVISORY_SNAPSHOT.date}; later advisories are not known.`,
+        "Commit SHA pins are never matched: the advisories list version ranges, not commits.",
+        "A major or minor tag is reported as possible when it can point to affected and fixed versions; which commit it points to today is not looked up.",
+    ],
+    remediation: "Upgrade to the first patched version named in the advisory, pinned by full commit SHA.",
+    references: [
+        "https://github.com/advisories?query=ecosystem%3Aactions",
+        "https://docs.github.com/en/code-security/security-advisories/working-with-global-security-advisories-from-the-github-advisory-database/about-the-github-advisory-database",
+    ],
+    tags: ["supply-chain", "advisory"],
+    ruleset: ["metadata"],
+} satisfies EsqGraphRule;

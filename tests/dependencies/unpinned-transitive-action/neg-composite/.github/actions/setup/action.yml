@@ -1,0 +1,10 @@
+name: setup
+description: shared setup
+runs:
+  using: composite
+  steps:
+    - uses: example-org/setup-tool@0123456789abcdef0123456789abcdef01234567 # v2.0.1
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache
+        key: tools

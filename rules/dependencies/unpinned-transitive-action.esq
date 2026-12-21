@@ -1,0 +1,31 @@
+import type { EsqGraphRule } from "espyal/query";
+import { inTransitiveFile, unpinnedUse } from "../../lib/policy.esq";
+
+export default {
+    id: "dependencies/unpinned-transitive-action",
+    kind: "graph",
+    name: "Unpinned action inside a local composite action or called workflow",
+    message: "This uses: reference inside a local action or called workflow is not pinned to a full commit SHA",
+    description:
+        "A local composite action that a workflow uses, or a reusable workflow that only local jobs call, references a third-party action or workflow by a tag or branch (or a Docker image without a digest). The calling workflows pin nothing below this file, so a moved ref runs new code with their secrets and token.",
+    invariant: "Every third-party component a workflow runs is identified immutably.",
+    severity: "medium",
+    cwe: ["CWE-829", "CWE-494"],
+    taxonomy: ["T-DEP-02"],
+    context:
+        "Steps of local composite actions reached from a workflow; steps and jobs of reusable workflows whose only trigger is workflow_call and that a local job calls. GitHub-owned actions only in the strict set (dependencies/unpinned-first-party-action).",
+    requires: {
+        nodeTypes: ["Step", "Job", "Action", "Workflow", "ExternalReference"],
+        relationships: ["CALLS_ACTION", "CALLS_WORKFLOW", "HAS_STEP", "HAS_JOB", "HAS_TRIGGER"],
+    },
+    match: { cypher: `${unpinnedUse(false)} AND ${inTransitiveFile("s")} RETURN v.id AS id, v.value AS kind` },
+    limitations: ["Dependencies of external actions (their own uses: and downloads) are not visible offline."],
+    remediation:
+        "Pin every uses: in the local action or called workflow to a full commit SHA (with the tag as a comment).",
+    references: [
+        "https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions",
+        "https://securitylab.github.com/resources/github-actions-building-blocks/",
+    ],
+    tags: ["supply-chain", "pinning"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;
