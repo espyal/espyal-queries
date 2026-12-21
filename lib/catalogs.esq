@@ -40,11 +40,12 @@ export const isFirstParty = (x: string): string => `lower(split_part(${x}, '/', 
 
 // ---- Runners -------------------------------------------------------------------------------------------------------
 
-/** C-HOSTED: GitHub-hosted runner labels, a snapshot of [GH-HOSTED] taken 2026-12-21
- * (https://docs.github.com/en/actions/reference/runners/github-hosted-runners and its larger-runner labels), as one
- * whole-label regular expression. */
+/** C-HOSTED: GitHub-hosted runner labels, a snapshot of [GH-HOSTED] read 2026-12-21
+ * (https://docs.github.com/en/actions/reference/runners/github-hosted-runners and
+ * https://docs.github.com/en/actions/reference/runners/larger-runners, macOS large/xlarge), plus the spec's recently
+ * listed `macos-14`/`macos-13`, as one whole-label regular expression. */
 export const HOSTED_LABEL =
-    "(ubuntu-(latest|24\\.04|22\\.04)(-arm)?|windows-(latest|2025|2022)|windows-11-arm|macos-(latest|15|14|13)(-large|-xlarge|-intel)?)";
+    "(ubuntu-slim|ubuntu-(latest|26\\.04|24\\.04|22\\.04)(-arm)?|windows-(latest|2025|2025-vs2026|2022)|windows-11(-vs2026)?-arm|macos-(latest|26|15|14|13)(-large|-xlarge|-intel)?|xcode-27(-xlarge)?)";
 
 // ---- Identities ----------------------------------------------------------------------------------------------------
 
@@ -215,13 +216,14 @@ export const FETCH: Program[] = [
     },
 ];
 
-/** C-ENVDUMP: commands printing the whole environment (no operand). Bash manual §4.1–4.2 (builtins `export`,
- * `declare`, `set` with no operand print variables; Espyal records builtin options outside `args`); coreutils `env`,
- * `printenv`. JavaScript form (`EnvironmentEntry {name: '@'}` to stdout) is a flow, not a catalog entry. */
+/** C-ENVDUMP: commands printing the whole environment (no operand). coreutils `env`, `printenv`; Bash manual §4.2
+ * (`set` with no argument prints every variable). shortcut: `export -p` and `declare -p`/`-x` are left out because
+ * Espyal keeps neither builtin options nor assignment words in `args`, so `export A=b` looks the same; upgrade when
+ * the graph records builtin options. The JavaScript form (`EnvironmentEntry {name: '@'}` to stdout) is a flow. */
 export const ENVDUMP: Program[] = [
     { names: ["env", "printenv"], bare: true, basis: "coreutils env(1), printenv(1)" },
     {
-        names: ["export", "declare", "set"],
+        names: ["set"],
         bare: true,
         basis: "Bash manual §4.1–4.2 (https://www.gnu.org/software/bash/manual/bash.html#Bash-Builtins)",
     },
@@ -291,7 +293,7 @@ export const isDangerEnv = (x: string): string =>
 export const AGENT: { action: string; prompt: string[]; basis: string }[] = [
     {
         action: "anthropics/claude-code-action",
-        prompt: ["prompt", "direct_prompt", "custom_instructions"],
+        prompt: ["prompt"],
         basis: "README: 'Access to GitHub APIs and file operations (additional tools can be enabled via configuration)'; claude_args --allowedTools (https://github.com/anthropics/claude-code-action)",
     },
     {
