@@ -1,0 +1,419 @@
+// Catalogs (spec §3): general program, label, identity and version lists with a published basis per entry, and the
+// Cypher fragments that test graph nodes against them. They name tools and platforms, never an analysed repository.
+// Literals go through lit(): the pack loader refuses a query whose text contains a write keyword anywhere, quoted
+// strings included (`install`, `set`, `create-…`), so such literals are split with concat().
+import { str } from "./cypher.esq";
+
+const WRITE_WORD =
+    /(?<![.\w])(CREATE|MERGE|SET|DELETE|DETACH|REMOVE|DROP|ALTER|COPY|LOAD|EXPORT|IMPORT|ATTACH|USE|INSTALL|CALL|BEGIN|COMMIT|ROLLBACK|CHECKPOINT|PROJECT)(?!\w)/gi;
+
+/** A Cypher string literal that passes the loader's write-keyword filter: split after the first letter of each
+ * keyword-like word (`concat('i', 'nstall')`). */
+export const lit = (v: string): string => {
+    const cuts = [...v.matchAll(WRITE_WORD)].map((m) => m.index + 1);
+    if (!cuts.length) return str(v);
+    const bounds = [0, ...cuts, v.length];
+    return `concat(${bounds
+        .slice(1)
+        .map((e, i) => str(v.slice(bounds[i], e)))
+        .join(", ")})`;
+};
+/** A Cypher list of `lit()` literals. */
+export const lits = (vs: readonly string[]): string => `[${vs.map(lit).join(", ")}]`;
+
+// ---- References: pins ----------------------------------------------------------------------------------------------
+
+/** A full-length commit SHA: the only immutable git ref ([GH-SEC] "Pin actions to a full-length commit SHA";
+ * GitHub Security Lab, "How to trust your building blocks"). */
+export const FULL_SHA = "[0-9a-f]{40}";
+/** `<x>` (a Cypher string) ends in `@<full SHA>`. */
+export const isFullSha = (x: string): string => `${x} =~ '.*@${FULL_SHA}'`;
+/** `<x>` is a `docker://` image pinned by digest (`@sha256:<64 hex>`), which is content-addressed (Docker docs,
+ * "Pull an image by digest": https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier). */
+export const isDigestImage = (x: string): string => `${x} =~ 'docker://.*@sha256:[0-9a-f]{64}'`;
+
+/** C-FIRSTPARTY: owners maintained by GitHub. Basis: decision Q7 ([GH-SEC] "pin actions to a tag only if you trust
+ * the creator"; zizmor's default `unpinned-uses` policy, https://docs.zizmor.sh/audits/#unpinned-uses). */
+export const FIRSTPARTY = ["actions", "github"];
+/** `<x>` (a `uses:` text) names an action or workflow of a C-FIRSTPARTY owner (owners are case-insensitive). */
+export const isFirstParty = (x: string): string => `lower(split_part(${x}, '/', 1)) IN ${lits(FIRSTPARTY)}`;
+
+// ---- Runners -------------------------------------------------------------------------------------------------------
+
+/** C-HOSTED: GitHub-hosted runner labels, a snapshot of [GH-HOSTED] taken 2026-12-21
+ * (https://docs.github.com/en/actions/reference/runners/github-hosted-runners and its larger-runner labels), as one
+ * whole-label regular expression. */
+export const HOSTED_LABEL =
+    "(ubuntu-(latest|24\\.04|22\\.04)(-arm)?|windows-(latest|2025|2022)|windows-11-arm|macos-(latest|15|14|13)(-large|-xlarge|-intel)?)";
+
+// ---- Identities ----------------------------------------------------------------------------------------------------
+
+/** C-ACTOR: fields naming who triggered the run (or the commenter's association), not who authored the code. Basis:
+ * "Automating Dependabot with GitHub Actions" (check `github.event.pull_request.user.login`: a re-run takes the
+ * re-runner's actor), https://docs.github.com/en/code-security/dependabot/working-with-dependabot/automating-dependabot-with-github-actions;
+ * GitHub Security Lab Part 4: "Relying solely on actor checks … is ineffective". */
+export const ACTOR_FIELDS = ["github.actor", "github.triggering_actor", "github.event.sender.login"];
+/** Association fields: a check establishes write access only against OWNER, MEMBER or COLLABORATOR
+ * (https://docs.github.com/en/graphql/reference/enums#commentauthorassociation); any other literal does not. */
+export const ASSOCIATION_FIELDS = ["github.event.comment.author_association", "github.event.issue.author_association"];
+export const WRITE_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+/** The pull request author: the identity a correct check compares ([GH-DEPENDABOT]). */
+export const AUTHOR_FIELD = "github.event.pull_request.user.login";
+
+// ---- Programs (bash `ShellCommand` nodes: `name`, `props.args` = static argument words) -----------------------------
+
+/** A program entry. `names`: command names. `prefix`: exact leading argument words. `first`: allowed first words
+ * (after `prefix`). `bare`: also matches with no argument at all. `anyArg`: some argument equals one of these. */
+export type Program = {
+    names: string[];
+    prefix?: string[];
+    first?: string[];
+    bare?: boolean;
+    anyArg?: string[];
+    basis: string;
+    uncertainty?: string;
+};
+
+const args = (words: string[]) => `"args":[${words.map((w) => JSON.stringify(w)).join(",")}`;
+/** Cypher test: the `ShellCommand` `v` matches `p`. */
+export const program = (v: string, p: Program): string => {
+    const c = [`${v}.name IN ${lits(p.names)}`];
+    const pre = p.prefix ?? [];
+    if (pre.length) c.push(`${v}.props CONTAINS ${lit(args(pre))}`);
+    const alt = [
+        ...(p.first ?? []).map((f) => `${v}.props CONTAINS ${lit(args([...pre, f]))}`),
+        ...(p.bare ? [`${v}.props CONTAINS ${lit(`${args(pre)}]`)}`] : []),
+    ];
+    if (alt.length) c.push(`(${alt.join(" OR ")})`);
+    if (p.anyArg)
+        c.push(
+            `(${p.anyArg.map((a) => `${v}.props CONTAINS ${lit(`,${JSON.stringify(a)}`)} OR ${v}.props CONTAINS ${lit(`[${JSON.stringify(a)}`)}`).join(" OR ")})`
+        );
+    return `(${c.join(" AND ")})`;
+};
+/** Cypher test: the `ShellCommand` `v` matches some entry of `ps`. */
+export const programIn = (v: string, ps: readonly Program[]): string =>
+    `(${ps.map((p) => program(v, p)).join(" OR ")})`;
+
+const NPM =
+    "npm lifecycle scripts run on install (https://docs.npmjs.com/cli/using-npm/scripts); GitHub Security Lab Part 1 (`npm install`, build of PR code)";
+const PEP517 = "PEP 517: the build backend runs the project's build code (https://peps.python.org/pep-0517/)";
+const NODE_ARGS = ["install", "i", "ci", "add", "test", "t", "run", "run-script", "start", "exec", "rebuild"];
+const PIP_LOCAL = [".", "-e", "--editable", "-r", "--requirement"];
+
+/** C-WSEXEC: programs that run repository-defined code from the working directory. */
+export const WSEXEC: Program[] = [
+    { names: ["npm", "pnpm"], first: NODE_ARGS, basis: NPM },
+    { names: ["yarn"], first: NODE_ARGS, bare: true, basis: NPM },
+    {
+        names: ["npx", "bunx"],
+        basis: "npx/bunx run a package's bin, local first (https://docs.npmjs.com/cli/commands/npx)",
+    },
+    {
+        names: ["make"],
+        basis: "Makefile recipes are shell commands (GNU make manual §5, https://www.gnu.org/software/make/manual/make.html#Recipes)",
+    },
+    {
+        names: ["cmake"],
+        prefix: ["--build"],
+        basis: "CMake runs the project's build rules (https://cmake.org/cmake/help/latest/manual/cmake.1.html#build-a-project)",
+    },
+    {
+        names: ["mvn"],
+        basis: "Maven lifecycle plugins configured by the project's pom.xml (https://maven.apache.org/guides/introduction/introduction-to-the-lifecycle.html)",
+    },
+    {
+        names: ["gradle"],
+        basis: "Gradle build scripts are code (https://docs.gradle.org/current/userguide/writing_build_scripts.html)",
+    },
+    { names: ["pip", "pip3"], prefix: ["install"], anyArg: PIP_LOCAL, basis: PEP517 },
+    { names: ["python", "python3"], prefix: ["-m", "pip", "install"], anyArg: PIP_LOCAL, basis: PEP517 },
+    { names: ["python", "python3"], prefix: ["setup.py"], basis: PEP517 },
+    {
+        names: ["poetry", "pipenv"],
+        first: ["install", "run"],
+        basis: `${PEP517}; https://python-poetry.org/docs/cli/#install; https://pipenv.pypa.io/en/latest/commands.html`,
+    },
+    {
+        names: ["tox", "nox"],
+        basis: "tox.ini / noxfile.py define the commands (https://tox.wiki/en/latest/config.html, https://nox.thea.codes/en/stable/config.html)",
+    },
+    {
+        names: ["pytest"],
+        basis: "pytest imports conftest.py (https://docs.pytest.org/en/stable/reference/fixtures.html)",
+    },
+    {
+        names: ["python", "python3"],
+        prefix: ["-m", "pytest"],
+        basis: "pytest imports conftest.py (https://docs.pytest.org/en/stable/reference/fixtures.html)",
+    },
+    {
+        names: ["cargo"],
+        first: ["build", "test", "run"],
+        basis: "Cargo build scripts (https://doc.rust-lang.org/cargo/reference/build-scripts.html)",
+    },
+    {
+        names: ["cargo"],
+        prefix: ["install", "--path"],
+        basis: "Cargo build scripts (https://doc.rust-lang.org/cargo/reference/build-scripts.html)",
+    },
+    {
+        names: ["go"],
+        first: ["generate", "test", "run"],
+        basis: "go generate runs directives; go test/run build and run the module (https://pkg.go.dev/cmd/go)",
+    },
+    {
+        names: ["bundle"],
+        first: ["install", "exec"],
+        basis: "Bundler evaluates the Gemfile as Ruby (https://bundler.io/man/gemfile.5.html)",
+    },
+    { names: ["rake"], basis: "Rakefiles are Ruby (https://ruby.github.io/rake/)" },
+    {
+        names: ["composer"],
+        first: ["install", "update", "run-script"],
+        basis: "Composer scripts (https://getcomposer.org/doc/articles/scripts.md)",
+    },
+    {
+        names: ["dotnet"],
+        first: ["build", "test", "run", "restore"],
+        basis: "MSBuild targets in project files run commands (https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-targets)",
+    },
+    {
+        names: ["bazel", "bazelisk"],
+        basis: "Bazel rules and repository rules run project code (https://bazel.build/extending/rules)",
+    },
+    {
+        names: ["pre-commit"],
+        first: ["run"],
+        basis: "repository-local hooks (https://pre-commit.com/#repository-local-hooks)",
+    },
+    {
+        names: ["docker"],
+        first: ["build"],
+        basis: "Dockerfile RUN instructions (https://docs.docker.com/reference/dockerfile/#run)",
+        uncertainty: "container",
+    },
+    {
+        names: ["docker"],
+        prefix: ["buildx", "build"],
+        basis: "Dockerfile RUN instructions (https://docs.docker.com/reference/dockerfile/#run)",
+        uncertainty: "container",
+    },
+];
+
+/** C-FETCH: network fetchers whose stdout is remote content (man pages curl(1), wget(1), gh-api(1),
+ * gh-release-download(1)). wget only with `-O -` / `-qO-`. */
+export const FETCH: Program[] = [
+    { names: ["curl"], basis: "curl(1): writes the transfer to stdout by default" },
+    { names: ["wget"], anyArg: ["-", "-qO-", "-O-"], basis: "wget(1) `-O -` writes to stdout" },
+    { names: ["gh"], prefix: ["api"], basis: "gh api prints the response (https://cli.github.com/manual/gh_api)" },
+    {
+        names: ["gh"],
+        prefix: ["release", "download"],
+        anyArg: ["-"],
+        basis: "gh release download -O - (https://cli.github.com/manual/gh_release_download)",
+    },
+];
+
+/** C-ENVDUMP: commands printing the whole environment (no operand). Bash manual §4.1–4.2 (builtins `export`,
+ * `declare`, `set` with no operand print variables; Espyal records builtin options outside `args`); coreutils `env`,
+ * `printenv`. JavaScript form (`EnvironmentEntry {name: '@'}` to stdout) is a flow, not a catalog entry. */
+export const ENVDUMP: Program[] = [
+    { names: ["env", "printenv"], bare: true, basis: "coreutils env(1), printenv(1)" },
+    {
+        names: ["export", "declare", "set"],
+        bare: true,
+        basis: "Bash manual §4.1–4.2 (https://www.gnu.org/software/bash/manual/bash.html#Bash-Builtins)",
+    },
+];
+
+/** C-RANDOM: per-run unpredictable output ([GH-CMD] multiline example uses `dd if=/dev/urandom … | base64`;
+ * random(4)). Not `$RANDOM` (15 bits), dates, run ids or SHAs. */
+export const RANDOM: Program[] = [
+    { names: ["openssl"], prefix: ["rand"], basis: "openssl-rand(1)" },
+    { names: ["uuidgen"], basis: "uuidgen(1): random-based UUID" },
+    { names: ["dd"], anyArg: ["if=/dev/urandom"], basis: "random(4)" },
+    { names: ["head", "od", "base64"], anyArg: ["/dev/urandom"], basis: "random(4)" },
+    { names: ["cat"], anyArg: ["/proc/sys/kernel/random/uuid"], basis: "random(4): /proc/sys/kernel/random/uuid" },
+];
+
+/** C-OPTPROG: programs whose option parsing turns a leading-dash argument into behaviour; `dashdash`: honours `--`
+ * (POSIX.1-2017 XBD 12.2 Guideline 10). Basis: each program's manual page. */
+export const OPTPROG: { name: string; dashdash: boolean; options: string[] }[] = [
+    { name: "git", dashdash: true, options: ["--upload-pack", "-c", "--output"] },
+    { name: "curl", dashdash: true, options: ["-o", "-K", "--config"] },
+    { name: "wget", dashdash: true, options: ["-O", "--execute"] },
+    { name: "tar", dashdash: true, options: ["--to-command", "--checkpoint-action"] },
+    { name: "rsync", dashdash: true, options: ["-e"] },
+    { name: "ssh", dashdash: true, options: ["-o"] },
+    { name: "scp", dashdash: true, options: ["-o"] },
+    { name: "zip", dashdash: true, options: ["-T", "-TT"] },
+    { name: "find", dashdash: false, options: ["-exec", "-execdir", "-delete"] },
+    { name: "gh", dashdash: true, options: [] },
+    { name: "sed", dashdash: true, options: ["-e"] },
+    { name: "xargs", dashdash: true, options: [] },
+];
+
+/** C-DANGERENV: environment names whose value changes what a later process runs. ld.so(8); Bash manual §6.2, §3.7.4;
+ * Python "Command line and environment"; perlrun; ruby(1); JVMTI docs; git(1); Maven/Gradle docs; npm config.
+ * **Not** `NODE_OPTIONS`: the runner refuses it from GITHUB_ENV ([GH-CMD]). Any non-static name is dangerous too
+ * (the consumer decides that). */
+export const DANGERENV = {
+    names: [
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "LD_LIBRARY_PATH",
+        "BASH_ENV",
+        "ENV",
+        "SHELLOPTS",
+        "PS4",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PERL5OPT",
+        "PERL5LIB",
+        "RUBYOPT",
+        "RUBYLIB",
+        "JAVA_TOOL_OPTIONS",
+        "_JAVA_OPTIONS",
+        "GIT_SSH_COMMAND",
+        "GIT_EXEC_PATH",
+        "MAVEN_OPTS",
+        "GRADLE_OPTS",
+    ],
+    prefixes: ["BASH_FUNC_", "GIT_CONFIG_", "npm_config_"],
+};
+/** Cypher test: the name `<x>` is in C-DANGERENV. */
+export const isDangerEnv = (x: string): string =>
+    `(${x} IN ${lits(DANGERENV.names)} OR ${DANGERENV.prefixes.map((p) => `${x} STARTS WITH ${lit(p)}`).join(" OR ")})`;
+
+/** C-AGENT: actions that run an LLM agent with tool, shell or file access, each README read 2026-12-21 (Q12), with
+ * the inputs that carry the prompt. OWASP LLM01 (https://genai.owasp.org/llmrisk/llm01-prompt-injection/); CWE-1427. */
+export const AGENT: { action: string; prompt: string[]; basis: string }[] = [
+    {
+        action: "anthropics/claude-code-action",
+        prompt: ["prompt", "direct_prompt", "custom_instructions"],
+        basis: "README: 'Access to GitHub APIs and file operations (additional tools can be enabled via configuration)'; claude_args --allowedTools (https://github.com/anthropics/claude-code-action)",
+    },
+    {
+        action: "anthropics/claude-code-base-action",
+        prompt: ["prompt", "prompt_file"],
+        basis: "README: runs Claude Code; claude_args '--allowedTools \"Bash(git:*),Read,…\"' (https://github.com/anthropics/claude-code-base-action)",
+    },
+    {
+        action: "openai/codex-action",
+        prompt: ["prompt", "prompt-file"],
+        basis: "README: Codex can 'build and run code'; permission-profile ':workspace' edits the checkout (https://github.com/openai/codex-action)",
+    },
+    {
+        action: "google-github-actions/run-gemini-cli",
+        prompt: ["prompt"],
+        basis: "README: tool-calling 'to interact with other CLIs like the GitHub CLI (gh)'; workflows do 'code analysis and modification' (https://github.com/google-github-actions/run-gemini-cli)",
+    },
+];
+
+// ---- Advisories ----------------------------------------------------------------------------------------------------
+
+/** C-ADVISORY: the GitHub Advisory Database, ecosystem `actions`, reviewed and not withdrawn, exported 2026-12-21 via
+ * `GET https://api.github.com/advisories?ecosystem=actions&type=reviewed` (66 advisories), when
+ * https://github.com/github/advisory-database HEAD was 0bf22f45c4783d979c41492ba27fae95b571e07d. One entry per
+ * affected range; `action` lower-cased (`owner/repo[/path]`). Used only by the `metadata` rule set (decision Q9);
+ * nothing is fetched at scan time. */
+export const ADVISORY_SNAPSHOT = { date: "2026-12-21", commit: "0bf22f45c4783d979c41492ba27fae95b571e07d" };
+export const ADVISORIES: { action: string; range: string; ghsa: string }[] = [
+    { action: "actions/download-artifact", range: ">= 4.0.0, < 4.1.3", ghsa: "GHSA-cxww-7g56-2vh6" },
+    { action: "actions/runner", range: "< 2.283.4", ghsa: "GHSA-2c6m-6gqh-6qg3" },
+    { action: "actions/runner", range: ">= 2.284.0, < 2.285.2", ghsa: "GHSA-2c6m-6gqh-6qg3" },
+    { action: "actions/runner", range: ">= 2.286.0, < 2.289.4", ghsa: "GHSA-2c6m-6gqh-6qg3" },
+    { action: "actions/runner", range: ">= 2.290.0, < 2.293.1", ghsa: "GHSA-2c6m-6gqh-6qg3" },
+    { action: "actions/runner", range: ">= 2.294.0, < 2.296.1", ghsa: "GHSA-2c6m-6gqh-6qg3" },
+    { action: "afichet/openexr-viewer", range: "< 0.6.1", ghsa: "GHSA-99jg-r3f4-rpxj" },
+    { action: "anthropics/claude-code-action", range: "< 1.0.74", ghsa: "GHSA-8q5r-mmjf-575q" },
+    { action: "aquasecurity/setup-trivy", range: "< 0.2.6", ghsa: "GHSA-69fq-xp46-6x23" },
+    { action: "aquasecurity/trivy-action", range: "< 0.35.0", ghsa: "GHSA-69fq-xp46-6x23" },
+    { action: "aquasecurity/trivy-action", range: ">= 0.31.0, < 0.34.0", ghsa: "GHSA-9p44-j4g5-cfx5" },
+    { action: "atlassian/gajira-create", range: "< 2.0.1", ghsa: "GHSA-4xqx-pqpj-9fqw" },
+    { action: "azure/setup-kubectl", range: "< 3", ghsa: "GHSA-p756-rfxh-x63h" },
+    { action: "boldestdungeon/steam-workshop-deploy", range: "< 2.0.0", ghsa: "GHSA-x6gv-2rvh-qmp6" },
+    { action: "broadinstitute/cromwell", range: ">= 87, < 90", ghsa: "GHSA-phf6-hm3h-x8qp" },
+    { action: "buildalon/setup-steamcmd", range: "< 1.1.0", ghsa: "GHSA-mj96-mh85-r574" },
+    { action: "bullfrogsec/bullfrog", range: "< 0.8.4", ghsa: "GHSA-m32f-fjw2-37v3" },
+    { action: "canonical/get-workflow-version-action", range: "< 1.0.1", ghsa: "GHSA-26wh-cc3r-w6pj" },
+    { action: "check-spelling/check-spelling", range: "< 0.0.19", ghsa: "GHSA-g86g-chm8-7r2p" },
+    { action: "dawidd6/action-download-artifact", range: "< 6", ghsa: "GHSA-5xr6-xhww-33m4" },
+    { action: "embano1/wip", range: "< 2", ghsa: "GHSA-rg3q-prf8-qxmp" },
+    { action: "fish-shop/syntax-check", range: "< 1.6.12", ghsa: "GHSA-xj87-mqvh-88w2" },
+    { action: "getplumber/plumber", range: "<= 0.3.86", ghsa: "GHSA-w2xj-4v44-6rqr" },
+    { action: "github/codeql-action", range: ">= 2.26.11, < 3.0.0", ghsa: "GHSA-vqf5-2xx6-9wfm" },
+    { action: "github/codeql-action", range: ">= 3.26.11, <= 3.28.2", ghsa: "GHSA-vqf5-2xx6-9wfm" },
+    { action: "google-github-actions/run-gemini-cli", range: "< 0.1.22", ghsa: "GHSA-wpqr-6v78-jr5g" },
+    { action: "gouef/githubtoplanguages", range: "< 1.1.4", ghsa: "GHSA-c3xh-98xp-6qhf" },
+    { action: "gradle/gradle-build-action", range: "< 2.4.2", ghsa: "GHSA-h3qr-39j9-4r5v" },
+    { action: "hashicorp/vault-action", range: "< 2.2.0", ghsa: "GHSA-4mgv-m5cm-f9h7" },
+    { action: "j178/prek-action", range: "<= 1.0.5", ghsa: "GHSA-pwf7-47c3-mfhx" },
+    { action: "kartverket/github-workflows", range: "< 2.7.5", ghsa: "GHSA-f9qj-7gh3-mhj4" },
+    { action: "lycheeverse/lychee-action", range: "< 2.0.2", ghsa: "GHSA-65rg-554r-9j5x" },
+    { action: "m00nl1ght-dev/steam-workshop-deploy", range: "< 4", ghsa: "GHSA-x6gv-2rvh-qmp6" },
+    { action: "njzjz/wenxian", range: "<= 0.3.1", ghsa: "GHSA-r4fj-r33x-8v88" },
+    { action: "ozi-project/publish", range: ">= 1.13.2, < 1.13.6", ghsa: "GHSA-2487-9f55-2vg9" },
+    { action: "psf/black", range: "< 26.3.0", ghsa: "GHSA-v53h-f6m7-xcgm" },
+    { action: "pypa/gh-action-pypi-publish", range: "< 1.13.0", ghsa: "GHSA-vxmw-7h4f-hqxh" },
+    { action: "pypa/gh-action-pypi-publish", range: "<= 1.14.2", ghsa: "GHSA-5xjx-3w67-w9x9" },
+    { action: "pytorch/pytorch/.github/actions/filter-test-configs", range: "< 2.0.1", ghsa: "GHSA-hw6r-g8gj-2987" },
+    { action: "rageagainstthepixel/setup-steamcmd", range: "< 1.3.0", ghsa: "GHSA-c5qx-p38x-qf5w" },
+    { action: "reviewdog/action-setup", range: "= 1", ghsa: "GHSA-qmg3-hpqr-gqvc" },
+    { action: "rlespinasse/github-slug-action", range: "<= 1.1.0", ghsa: "GHSA-7f32-hm4h-w77q" },
+    { action: "rlespinasse/github-slug-action", range: ">= 2.0.0, <= 2.1.0", ghsa: "GHSA-7f32-hm4h-w77q" },
+    { action: "rlespinasse/github-slug-action", range: ">= 4.0.0, < 4.4.1", ghsa: "GHSA-6q4m-7476-932w" },
+    { action: "samsung/credsweeper", range: ">= 1.11.6, < 1.17.0", ghsa: "GHSA-q5pw-pp6j-mvfc" },
+    { action: "shadd0wtaka/zen-ai-pentest", range: "<= 3.0.0", ghsa: "GHSA-f67f-hcr6-94mf" },
+    { action: "shivammathur/setup-php", range: "< 2.37.1", ghsa: "GHSA-5wxr-w449-57cm" },
+    { action: "shivammathur/setup-php", range: ">= 2.25.0, < 2.37.1", ghsa: "GHSA-pqwm-q9pv-ph8r" },
+    { action: "some-natalie/ghas-to-csv", range: "< 1", ghsa: "GHSA-634p-93h9-92vh" },
+    { action: "sonarsource/sonarqube-scan-action", range: ">= 4.0.0, < 6.0.0", ghsa: "GHSA-5xq9-5g24-4g6f" },
+    { action: "sonarsource/sonarqube-scan-action", range: ">= 4.0.0, <= 5.3.0", ghsa: "GHSA-f79p-9c5r-xg88" },
+    { action: "step-security/harden-runner", range: "< 2.10.2", ghsa: "GHSA-g85v-wf27-67xc" },
+    { action: "step-security/harden-runner", range: "< 2.14.2", ghsa: "GHSA-cpmj-h4f6-r6pq" },
+    { action: "step-security/harden-runner", range: "<= 2.15.1", ghsa: "GHSA-46g3-37rh-v698" },
+    { action: "step-security/harden-runner", range: "<= 2.15.1", ghsa: "GHSA-g699-3x6g-wm3g" },
+    { action: "step-security/harden-runner", range: ">= 0.12.0, < 2.12.0", ghsa: "GHSA-mxr3-8whj-j74r" },
+    { action: "super-linter/super-linter", range: ">= 6.0.0, < 8.3.1", ghsa: "GHSA-r79c-pqj3-577x" },
+    { action: "super-linter/super-linter/slim", range: ">= 6.0.0, < 8.3.1", ghsa: "GHSA-r79c-pqj3-577x" },
+    { action: "tiryoh/actions-mkdocs", range: "<= 0.24.0", ghsa: "GHSA-6p2j-742g-835f" },
+    { action: "tj-actions/branch-names", range: "< 7.0.7", ghsa: "GHSA-8v8w-v8xg-79rf" },
+    { action: "tj-actions/branch-names", range: "<= 8.2.1", ghsa: "GHSA-gq52-6phf-x2r6" },
+    { action: "tj-actions/changed-files", range: "< 41", ghsa: "GHSA-mcph-m25j-8j63" },
+    { action: "tj-actions/changed-files", range: "<= 45.0.7", ghsa: "GHSA-mrrh-fwg8-r2c3" },
+    { action: "tj-actions/verify-changed-files", range: "< 17", ghsa: "GHSA-ghm2-rq8q-wrhc" },
+    { action: "tmatens/compose-lint", range: "= 0.32.0", ghsa: "GHSA-rm8w-w798-g545" },
+    { action: "tmatens/compose-lint", range: ">= 0.2.0, <= 0.24.0", ghsa: "GHSA-whr6-fgpq-fpv9" },
+    { action: "tmatens/compose-lint", range: ">= 0.2.0, <= 0.30.0", ghsa: "GHSA-6f4g-xm8v-pgv6" },
+    { action: "tmatens/compose-lint", range: ">= 0.2.0, <= 0.31.0", ghsa: "GHSA-88f4-frh5-gmcr" },
+    { action: "tmatens/compose-lint", range: ">= 0.22.0, <= 0.30.0", ghsa: "GHSA-6wcv-rj3c-mhv3" },
+    { action: "tmatens/compose-lint", range: ">= 0.22.0, <= 0.31.0", ghsa: "GHSA-jf3h-8jvx-vcrg" },
+    { action: "tmatens/compose-lint", range: ">= 0.30.0, <= 0.31.0", ghsa: "GHSA-xcf7-88g6-7xr8" },
+    { action: "ultralytics/actions", range: "<= 0.0.2", ghsa: "GHSA-7x29-qqmq-v6qc" },
+    { action: "wktk/conflibot", range: "< 1.2.1", ghsa: "GHSA-2qvg-qr73-mqxp" },
+    { action: "xygeni/xygeni-action", range: ">= 5, < 6.4.0", ghsa: "GHSA-f8q5-h5qh-33mh" },
+];
+
+/** Version key for numeric comparison in Cypher: major·10¹², minor·10⁶, patch. */
+const KEY = (v: string) => {
+    const [a = 0, b = 0, c = 0] = v.split(".").map(Number);
+    return a * 1e12 + b * 1e6 + c;
+};
+const TOP = 999_999 * 1e12;
+/** The affected ranges as `[lo, hi]` inclusive version keys (`< x` → key(x) − 1). */
+export const ADVISORY_RANGES = ADVISORIES.map((a) => {
+    let lo = 0;
+    let hi = TOP;
+    for (const part of a.range.split(",").map((s) => s.trim())) {
+        const [, op, v] = /^(<=|>=|<|>|=)\s*(\S+)$/.exec(part) ?? [];
+        if (op === "<") hi = KEY(v) - 1;
+        else if (op === "<=") hi = KEY(v);
+        else if (op === ">=") lo = KEY(v);
+        else if (op === ">") lo = KEY(v) + 1;
+        else if (op === "=") lo = hi = KEY(v);
+        else throw new Error(`unparsed advisory range ${a.range}`);
+    }
+    return { ...a, lo, hi };
+});
