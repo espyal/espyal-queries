@@ -1,0 +1,6 @@
+node_modules
+# scripts/typecheck.mjs mirrors .esq files here as .ts
+.typecheck
+*.db
+*.db.wal
+*.lbug

@@ -1,0 +1,17 @@
+{
+    // Type-checks the .esq modules through the .ts mirror that scripts/typecheck.mjs writes to .typecheck/.
+    // Only erasable syntax: the engine loads .esq with Node's type stripping, not tsc.
+    "compilerOptions": {
+        "target": "es2023",
+        "module": "nodenext",
+        "moduleResolution": "nodenext",
+        "strict": true,
+        "noEmit": true,
+        "allowImportingTsExtensions": true,
+        "erasableSyntaxOnly": true,
+        "verbatimModuleSyntax": true,
+        "skipLibCheck": true,
+        "types": []
+    },
+    "include": [".typecheck/**/*.ts"]
+}

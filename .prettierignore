@@ -1,0 +1,5 @@
+node_modules
+.typecheck
+# Fixture repositories are analysed input, formatted as their authors wrote them.
+tests/**/*.yml
+tests/**/*.yaml

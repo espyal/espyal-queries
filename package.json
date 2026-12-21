@@ -1,0 +1,35 @@
+{
+    "name": "espyal-queries",
+    "version": "0.1.0",
+    "description": "Security queries (.esq) for the Espyal CI/CD static analysis engine",
+    "type": "module",
+    "license": "MIT",
+    "author": "Shriyans Sudhi",
+    "espyal": {
+        "queryApi": 1,
+        "graphSchema": [
+            7
+        ]
+    },
+    "files": [
+        "lib",
+        "rules",
+        "CHANGELOG.md"
+    ],
+    "scripts": {
+        "test": "node scripts/test.mjs",
+        "typecheck": "node scripts/typecheck.mjs",
+        "lint": "eslint && prettier --check ."
+    },
+    "engines": {
+        "node": ">=22.18.0"
+    },
+    "devDependencies": {
+        "@types/node": "24.12.4",
+        "eslint": "10.17.0",
+        "espyal": "file:../espyal",
+        "prettier": "3.9.9",
+        "typescript": "5.9.2",
+        "typescript-eslint": "8.75.0"
+    }
+}
