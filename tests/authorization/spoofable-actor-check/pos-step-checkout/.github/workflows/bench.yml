@@ -1,0 +1,15 @@
+on: issue_comment
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the pull request
+        if: contains(fromJSON('["maintainer-a", "maintainer-b"]'), github.triggering_actor)
+        uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/head
+      - run: ./bench.sh
+        env:
+          BENCH_TOKEN: ${{ secrets.BENCH_TOKEN }}

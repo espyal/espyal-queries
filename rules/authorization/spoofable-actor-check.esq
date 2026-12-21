@@ -1,0 +1,74 @@
+import type { EsqGraphRule } from "espyal/query";
+import { str, strs } from "../../lib/cypher.esq";
+import { triggeredBy } from "../../lib/contexts.esq";
+import { ACTOR_FIELDS, ASSOCIATION_FIELDS, AUTHOR_FIELD, WRITE_ASSOCIATIONS } from "../../lib/catalogs.esq";
+import { UP } from "../../lib/sources.esq";
+import { hasWrite, inside, unknownDefault, usesSecret } from "../../lib/policy.esq";
+
+// A comparison `op` (`==`, contains(), startsWith()) with a context reference `ref` to `p` as one operand and a
+// constant `lv` (a literal, or fromJSON over one) as the other. Literals are taken from the operation's own operands:
+// a reference's IndexAccess has Literal children of its own (the property names).
+const comparison = (c: string, op: string, ref: string, p: string, lv: string) =>
+    `(${c})-[:HAS_EXPRESSION]->(:Node)-[:CONTAINS]->(:Node)-[:SON*0..8]->(${op}:Node)-[:SON]->(${ref}:Node)-[:REFERS_TO]->(${p}:Node {type: 'ContextProperty'}), (${op})-[:SON]->(${lv}:Node)`;
+const isComparison = (op: string, ref: string, lv: string) =>
+    `((${op}.type = 'Binary' AND ${op}.name = '==') OR (${op}.type = 'FunctionCall' AND lower(${op}.name) IN ['contains', 'startswith'])) AND ${lv}.id <> ${ref}.id AND (${lv}.type = 'Literal' OR (${lv}.type = 'FunctionCall' AND lower(${lv}.name) = 'fromjson' AND EXISTS { MATCH (${lv})-[:SON]->(:Node {type: 'Literal'}) }))`;
+// Association fields count only when no compared literal names a write-access association.
+const spoofable = `(p.name IN ${strs(ACTOR_FIELDS)} OR (p.name IN ${strs(ASSOCIATION_FIELDS)} AND NOT EXISTS { MATCH (lv)-[:SON*0..1]->(al:Node {type: 'Literal'}) WHERE ${WRITE_ASSOCIATIONS.map((a) => `upper(al.value) CONTAINS ${str(a)}`).join(" OR ")} }))`;
+// Untrusted content the guarded element reads: pull request head refs and SHAs (what a checkout selects), workflow_run
+// head fields, attacker-written text fields (spec §2.1 S-EVT, S-SEL), and a literal refs/pull/ ref.
+const UNTRUSTED =
+    "github\\.(head_ref|event\\.(pull_request\\.(head\\..*|title|body)|issue\\.(title|body)|comment\\.body|review\\.body|discussion\\.(title|body)|workflow_run\\.(head_.*|display_title|pull_requests.*)))";
+const readsUntrusted = (el: string) =>
+    `(EXISTS { MATCH (ue:Node {type: 'Expression'})-[:READS]->(up:Node {type: 'ContextProperty'}) WHERE ${inside("ue", el)} AND up.name =~ ${str(UNTRUSTED)} } OR EXISTS { MATCH (us:Node {type: 'Scalar'}) WHERE ${inside("us", el)} AND us.value CONTAINS 'refs/pull/' })`;
+const privileged = `(${usesSecret("el")} OR ${hasWrite("jj")} OR ${readsUntrusted("el")})`;
+
+export default {
+    id: "authorization/spoofable-actor-check",
+    kind: "graph",
+    name: "Privileged job gated on who triggered the run",
+    message:
+        "This if: compares the triggering actor (github.actor, triggering_actor, sender) to a constant; it does not identify who wrote the code or text",
+    description:
+        "A job or step of a workflow that untrusted actors can trigger (pull_request_target, issue_comment, workflow_run, …) is guarded by a condition comparing github.actor, github.triggering_actor or github.event.sender.login (or a comment author's association, against something other than OWNER/MEMBER/COLLABORATOR) to a literal, and the guarded element is privileged: it uses a secret other than GITHUB_TOKEN, holds write scopes, or reads untrusted pull request content. The actor is whoever caused this event, not the author of the code: a re-run, a synchronize push onto a bot's pull request or a comment from an allowed account makes the check pass for attacker-controlled content.",
+    invariant: "Authorization binds to the author of the content a privileged run uses, not to who triggered it.",
+    severity: "high",
+    cwe: ["CWE-863", "CWE-290"],
+    taxonomy: ["T-AUTH-01"],
+    context:
+        "Conditions on jobs and steps of workflows with an untrusted-actor privileged trigger (UP), directly or through a local caller.",
+    requires: {
+        nodeTypes: ["Condition", "Expression", "ContextProperty", "Job", "Step", "Literal", "Binary", "FunctionCall"],
+        relationships: ["HAS_CONDITION", "HAS_EXPRESSION", "CONTAINS", "SON", "REFERS_TO"],
+    },
+    match: {
+        cypher: `MATCH (el:Node)-[:HAS_CONDITION]->(c:Node {type: 'Condition'}), ${comparison("c", "op", "ref", "p", "lv")}
+WHERE ${isComparison("op", "ref", "lv")} AND ${spoofable}
+AND EXISTS { MATCH (aw:Node {type: 'Workflow'}) WHERE aw.file = c.file AND ${triggeredBy("aw", UP)} }
+WITH DISTINCT el, c, p.name AS field
+MATCH (jj:Node {type: 'Job'}) WHERE jj.id = el.id OR EXISTS { MATCH (jj)-[:HAS_STEP]->(el) }
+WITH el, c, jj, collect(field) AS fields
+WHERE ${privileged} OR ${unknownDefault("jj")}
+RETURN c.id AS id, list_to_string(', ', fields) AS kind, CASE WHEN ${privileged} THEN 'definite' ELSE 'possible' END AS certainty, [el.id] AS evidence`,
+    },
+    // The condition also requires the pull request author to be the same identity: the check binds to the author
+    // (GitHub Docs, "Automating Dependabot with GitHub Actions").
+    exclusions: [
+        `MATCH ${comparison("c", "op", "ref", "p", "lv")}, ${comparison("c", "op2", "ref2", "p2", "lv2")}
+WHERE c.id = $sink AND p.name = ${str(AUTHOR_FIELD)} AND lv.type = 'Literal' AND ${isComparison("op2", "ref2", "lv2")} AND p2.name IN ${strs(ACTOR_FIELDS)} AND lv2.value = lv.value
+RETURN c.id AS id`,
+    ],
+    limitations: [
+        "Association checks are judged by their literal only; bot identities registered by GitHub Apps are not verified.",
+        "A job gated only through needs: on a job with the check is not reported (multi-job gating).",
+        "Inequality checks (github.actor != 'x') exclude an identity instead of granting one and are not reported.",
+        "A guarded job whose token permissions are the repository default is reported as possible.",
+    ],
+    remediation:
+        "Check the pull request author (github.event.pull_request.user.login) instead of github.actor, and bind any approval to the head SHA that was reviewed.",
+    references: [
+        "https://docs.github.com/en/code-security/dependabot/working-with-dependabot/automating-dependabot-with-github-actions",
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+    ],
+    tags: ["authorization"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;

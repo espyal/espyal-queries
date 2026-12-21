@@ -1,0 +1,11 @@
+on: issue_comment
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.event.comment.author_association == 'CONTRIBUTOR' && startsWith(github.event.comment.body, '/preview')
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./deploy-preview.sh
+        env:
+          PREVIEW_TOKEN: ${{ secrets.PREVIEW_TOKEN }}

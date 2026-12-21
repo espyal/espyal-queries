@@ -1,0 +1,9 @@
+on: pull_request_target
+permissions:
+  contents: read
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    if: github.actor == 'example-bot'
+    steps:
+      - run: echo hello
