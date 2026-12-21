@@ -1,0 +1,67 @@
+// Shared parts of the structural and policy rules (spec §5.3, §5.6–§5.8): YAML values of workflow keys, secret
+// reads, and the action references a workflow resolves. Permissions, trigger classes and spans come from
+// contexts.esq and sources.esq; catalogs (pins, owners, labels, identities) from catalogs.esq.
+import { str, strs } from "./cypher.esq";
+import { inside, unknownDefault, effectivePermission, grantsWrite } from "./contexts.esq";
+import { isDigestImage, isFirstParty, isFullSha } from "./catalogs.esq";
+
+export { inside, unknownDefault };
+
+/** Pattern binding `v` to the YAML value of the `key:` entry of the semantic node `s` (a `Step`, from its mapping; a
+ * `Job`, from its `Pair`): the `uses:` or `runs-on:` value a finding points at (spec §9). */
+export const keyValue = (s: string, key: string, v: string): string =>
+    `(${s})-[:DERIVED_FROM]->(:Node)-[:HAS_VALUE*0..1]->(:Node)-[:SON]->(:Node {type: 'Pair', name: ${str(key)}})-[:HAS_VALUE]->(${v}:Node)`;
+
+/** Cypher condition: node `k` (read by an expression) is a K-SECRET other than `GITHUB_TOKEN` (spec §2.2): a named
+ * secret, a reusable workflow's secret input, the caller's secrets of an action, or the whole `secrets` context. */
+export const nonTokenSecret = (k: string): string =>
+    `((${k}.type = 'Secret' AND ${k}.name <> 'GITHUB_TOKEN') OR (${k}.type = 'Context' AND ${k}.name = 'secrets') OR (${k}.type IN ['Input', 'ImplicitInput'] AND (${k}.props CONTAINS '"kind":"secret"' OR ${k}.props CONTAINS '"context":"secrets"')))`;
+
+/** Cypher condition: the job or step `el` uses a K-SECRET other than `GITHUB_TOKEN`: an expression inside it reads
+ * one, an `env:` entry in scope reads one, or (a job) it passes `secrets: inherit`. */
+export const usesSecret = (el: string): string =>
+    `(EXISTS { MATCH (se:Node {type: 'Expression'})-[:READS]->(sk:Node) WHERE ${inside("se", el)} AND ${nonTokenSecret("sk")} } OR EXISTS { MATCH (sv:Node {type: 'EnvVar'})-[:SCOPES]->(sx:Node), (sv)-[:HAS_EXPRESSION]->(:Node)-[:READS]->(sk:Node) WHERE ${inside("sx", el)} AND ${nonTokenSecret("sk")} } OR EXISTS { MATCH (${el})-[:DECLARES]->(sa:Node {type: 'Argument'}) WHERE sa.props CONTAINS '"kind":"inherit"' })`;
+
+/** Cypher condition: job `j`'s effective permissions (spec §1.2) include a write scope. */
+export const hasWrite = (j: string): string => `EXISTS { ${effectivePermission(j, "wp")} AND ${grantsWrite("wp")} }`;
+
+/** Cypher condition: `x` is in a file that defines a workflow. */
+export const inWorkflowFile = (x: string): string =>
+    `EXISTS { MATCH (fw:Node {type: 'Workflow'}) WHERE fw.file = ${x}.file }`;
+
+/** Cypher condition: `w` is a reusable workflow called by a local job and has no other trigger: its `uses:`
+ * references are transitive dependencies of the callers (T-DEP-02), not of an entry workflow. */
+export const calledOnly = (w: string): string =>
+    `(EXISTS { MATCH (:Node {type: 'Job'})-[:CALLS_WORKFLOW]->(${w}) } AND NOT EXISTS { MATCH (${w})-[:HAS_TRIGGER]->(ct:Node) WHERE ct.name <> 'workflow_call' })`;
+
+/** `MATCH … WHERE` prefix binding `s` (the calling `Step` or `Job`), `r` (the `ExternalReference`) and `v` (the
+ * `uses:` value scalar) for every external action, reusable workflow or Docker image reference that is not pinned:
+ * not `@<full SHA>`, or a `docker://` image without `@sha256:` (spec §5.8). `firstParty`: keep (true) or drop (false)
+ * C-FIRSTPARTY owners. */
+export const unpinnedUse = (firstParty: boolean): string =>
+    `MATCH (s:Node)-[:CALLS_ACTION|CALLS_WORKFLOW]->(r:Node {type: 'ExternalReference'}), ${keyValue("s", "uses", "v")}
+WHERE ((r.props CONTAINS '"kind":"docker"' AND NOT ${isDigestImage("v.value")}) OR (NOT r.props CONTAINS '"kind":"docker"' AND NOT ${isFullSha("v.value")}))
+AND ${firstParty ? "" : "NOT "}${isFirstParty("v.value")}`;
+
+/** Rows: the `env:` entries declared by a `Workflow` or `Job` (`owner`) that read a K-SECRET other than
+ * `GITHUB_TOKEN`; the secret identity is the row's kind. */
+export const secretEnv = (owner: "Workflow" | "Job"): string =>
+    `MATCH (o:Node {type: '${owner}'})-[:DECLARES]->(ev:Node {type: 'EnvVar'})-[:HAS_EXPRESSION]->(:Node)-[:READS]->(k:Node) WHERE ${nonTokenSecret("k")} RETURN ev.id AS id, k.name AS kind`;
+
+/** Privileged triggers whose usual purpose needs no privilege (spec §5.7 `triggers/unneeded-privileged-trigger`). */
+export const AVOIDABLE_TRIGGERS = ["pull_request_target", "workflow_run", "issue_comment"];
+
+/** Rows: an AVOIDABLE_TRIGGERS `Trigger` of a workflow none of whose jobs uses a secret other than `GITHUB_TOKEN`
+ * (read, in scope through env:, passed with secrets: inherit) or holds a declared write scope. `undeclared` false:
+ * every job declares its permissions (directly or by the workflow); true: some job has the repository default, which
+ * may be write, so the row is only `possible`. */
+export const unneededTrigger = (undeclared: boolean): string =>
+    `MATCH (w:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(t:Node) WHERE t.name IN ${strs(AVOIDABLE_TRIGGERS)}
+AND NOT EXISTS { MATCH (w)-[:HAS_JOB]->(uj:Node) WHERE ${usesSecret("uj")} OR ${hasWrite("uj")} }
+AND ${undeclared ? "" : "NOT "}EXISTS { MATCH (w)-[:HAS_JOB]->(dj:Node) WHERE ${unknownDefault("dj")} }
+RETURN t.id AS id, t.name AS kind${undeclared ? ", 'possible' AS certainty" : ""}`;
+
+/** Cypher condition: `s` is in a local composite action reached from a workflow (through steps, local actions and
+ * reusable workflows), or in a reusable workflow only local jobs call (`calledOnly`): a transitive dependency. */
+export const inTransitiveFile = (s: string): string =>
+    `(EXISTS { MATCH (ta:Node {type: 'Action'}) WHERE ta.file = ${s}.file AND EXISTS { MATCH (:Node {type: 'Workflow'})-[:HAS_JOB|HAS_STEP|CALLS_ACTION|CALLS_WORKFLOW*1..12]->(ta) } } OR EXISTS { MATCH (tw:Node {type: 'Workflow'}) WHERE tw.file = ${s}.file AND ${calledOnly("tw")} })`;

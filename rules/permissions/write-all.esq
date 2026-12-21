@@ -1,0 +1,27 @@
+import type { EsqGraphRule } from "espyal/query";
+import { node } from "../../lib/cypher.esq";
+
+export default {
+    id: "permissions/write-all",
+    kind: "graph",
+    name: "Token granted write-all permissions",
+    message: "permissions: write-all grants the GITHUB_TOKEN write access to every scope",
+    description:
+        "A workflow or job declares `permissions: write-all`, so every step, and every action it references, receives a token that can write to the repository contents, packages, pull requests, issues, deployments and every other scope.",
+    invariant: "A workflow's token has only the scopes its jobs need.",
+    severity: "medium",
+    cwe: ["CWE-250", "CWE-732"],
+    taxonomy: ["T-PERM-01"],
+    context: "Any workflow or job with a `permissions:` key, whatever its triggers.",
+    requires: { nodeTypes: ["Permission"], relationships: ["HAS_PERMISSION"] },
+    match: { cypher: `MATCH ${node("p", "Permission")} WHERE p.value = 'write-all' RETURN p.id AS id` },
+    limitations: ["Whether a job needs a given scope is not inferred."],
+    remediation:
+        "Replace write-all with the scopes the job needs (permissions: contents: read, plus a write scope only where a step writes), declared per job.",
+    references: [
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions",
+        "https://docs.github.com/en/actions/tutorials/authenticate-with-github_token",
+    ],
+    tags: ["permissions", "least-privilege"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;

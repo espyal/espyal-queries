@@ -1,0 +1,49 @@
+import type { EsqGraphRule } from "espyal/query";
+import { node, prop } from "../../lib/cypher.esq";
+import { onlyUnprivileged } from "../../lib/contexts.esq";
+import { unknownDefault } from "../../lib/policy.esq";
+
+export default {
+    id: "permissions/undeclared-permissions",
+    kind: "graph",
+    name: "Job token permissions not declared",
+    message: "This job runs with the repository's default token permissions (no permissions: in the job or workflow)",
+    description:
+        "Neither the job nor its workflow has a `permissions:` key, so the GITHUB_TOKEN gets the repository or organisation default, which is read and write for every scope in repositories that have not changed it. The workflow file cannot show which default applies.",
+    invariant: "A workflow's token has only the scopes its jobs need.",
+    severity: "low",
+    cwe: ["CWE-250", "CWE-732"],
+    taxonomy: ["T-PERM-01"],
+    context:
+        "Jobs that run steps, in workflows with at least one trigger other than fork pull request events (pull_request, pull_request_review, pull_request_review_comment), whose token is read-only for forks.",
+    requires: {
+        nodeTypes: ["Workflow", "Job", "Permission", "Trigger"],
+        relationships: ["HAS_JOB", "HAS_PERMISSION", "HAS_TRIGGER", "CALLS_WORKFLOW"],
+    },
+    match: {
+        cypher: `MATCH ${node("w", "Workflow")}-[:HAS_JOB]->(j:Node) WHERE ${prop("j", "kind", "steps")} AND ${unknownDefault("j")} AND NOT (${onlyUnprivileged("j")}) RETURN j.id AS id`,
+    },
+    // A reusable workflow whose every local caller declares permissions runs with at most the caller's token (GitHub
+    // Docs, "Reuse workflows": permissions can only be downgraded in the called workflow).
+    exclusions: [
+        `MATCH (cw:Node {type: 'Workflow'})-[:HAS_JOB]->(j:Node {id: $sink})
+WHERE EXISTS { MATCH (caller:Node)-[:CALLS_WORKFLOW]->(cw) }
+AND NOT EXISTS { MATCH (cw)-[:HAS_TRIGGER]->(t:Node) WHERE t.name <> 'workflow_call' }
+AND NOT EXISTS { MATCH (caller:Node)-[:CALLS_WORKFLOW]->(cw) WHERE ${unknownDefault("caller")} }
+RETURN cw.id AS id`,
+    ],
+    limitations: [
+        "The repository default (read or write) is a repository setting (T-REPO-01) and is not visible.",
+        "Whether the job needs write access is not inferred.",
+        "A reusable workflow is excused only when all its local callers declare permissions; external callers are not visible.",
+    ],
+    remediation:
+        "Add permissions: with the minimal scopes, at workflow level (permissions: contents: read) and widened per job where a step writes.",
+    references: [
+        "https://docs.github.com/en/actions/tutorials/authenticate-with-github_token",
+        "https://docs.github.com/en/actions/reference/security/secure-use",
+        "https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows",
+    ],
+    tags: ["permissions", "least-privilege"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;
