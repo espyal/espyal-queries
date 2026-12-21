@@ -1,0 +1,6 @@
+on: issue_comment
+jobs:
+  ack:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "seen"

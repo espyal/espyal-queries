@@ -1,0 +1,31 @@
+import type { EsqGraphRule } from "espyal/query";
+import { unneededTrigger } from "../../lib/policy.esq";
+
+export default {
+    id: "triggers/privileged-trigger-default-permissions",
+    kind: "graph",
+    name: "Privileged trigger with undeclared token permissions and no secret",
+    message:
+        "This trigger runs with base-repository privileges; no job uses a secret, and some job's token permissions are the repository default",
+    description:
+        "The strict-set half of triggers/unneeded-privileged-trigger: the workflow is triggered by pull_request_target, workflow_run or issue_comment and uses no secret other than GITHUB_TOKEN, but some job has no permissions: anywhere, so whether it needs the privileged token cannot be decided from the file. Reported as possible.",
+    invariant: "A workflow that untrusted actors can trigger runs with no more privilege than it needs.",
+    severity: "low",
+    cwe: ["CWE-862"],
+    taxonomy: ["T-TRIG-01"],
+    context: "Workflows with a pull_request_target, workflow_run or issue_comment trigger.",
+    requires: {
+        nodeTypes: ["Workflow", "Trigger", "Job", "Permission", "Expression", "Secret", "EnvVar", "Argument"],
+        relationships: ["HAS_TRIGGER", "HAS_JOB", "HAS_PERMISSION", "SCOPES", "READS", "DECLARES"],
+    },
+    match: { cypher: unneededTrigger(true) },
+    limitations: ["The repository default permissions (T-REPO-01) are not visible; the job may need its write token."],
+    remediation:
+        "Declare permissions: for every job; if none needs a write scope or a secret, use pull_request instead.",
+    references: [
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target",
+        "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+    ],
+    tags: ["triggers", "least-privilege"],
+    ruleset: ["strict"],
+} satisfies EsqGraphRule;

@@ -1,0 +1,12 @@
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions: {}
+env:
+  WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./notify.sh

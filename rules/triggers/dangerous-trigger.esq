@@ -1,0 +1,29 @@
+import type { EsqGraphRule } from "espyal/query";
+import { node, strs } from "../../lib/cypher.esq";
+
+export default {
+    id: "triggers/dangerous-trigger",
+    kind: "graph",
+    name: "Privileged pull request or workflow_run trigger",
+    message: "This trigger runs with base-repository secrets and token for events a fork can cause",
+    description:
+        "pull_request_target and workflow_run run in the base repository's context, with its secrets and a token that may write, for events any account can cause from a fork. Any handling of the fork's code or data in such a workflow is a privilege boundary. Informational: the trigger alone is not a vulnerability.",
+    invariant: "A workflow that untrusted actors can trigger runs with no more privilege than it needs.",
+    severity: "info",
+    cwe: ["CWE-862"],
+    taxonomy: ["T-TRIG-01"],
+    context: "Any workflow.",
+    requires: { nodeTypes: ["Trigger"], relationships: ["HAS_TRIGGER"] },
+    match: {
+        cypher: `MATCH ${node("w", "Workflow")}-[:HAS_TRIGGER]->(t:Node) WHERE t.name IN ${strs(["pull_request_target", "workflow_run"])} RETURN t.id AS id, t.name AS kind`,
+    },
+    limitations: ["Reports the trigger whatever the workflow does with it."],
+    remediation:
+        "Prefer pull_request; when pull_request_target or workflow_run is needed, never check out or execute the fork's code or artifacts, and keep permissions minimal.",
+    references: [
+        "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target",
+    ],
+    tags: ["triggers"],
+    ruleset: ["strict"],
+} satisfies EsqGraphRule;
