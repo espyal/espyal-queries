@@ -1,0 +1,15 @@
+name: preview
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - run: ./ci/deploy-preview.sh
+        env:
+          NETLIFY_TOKEN: ${{ secrets.NETLIFY_TOKEN }}

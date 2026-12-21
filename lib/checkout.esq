@@ -1,0 +1,159 @@
+// Untrusted checkout and execution (spec §5.2): the values that select an untrusted revision (S-SEL), the checkouts
+// and fetch commands they select, and the evidence that the checked-out code then runs in the same job (K-EXEC-WS).
+// Basis: GitHub Security Lab, "Keeping your GitHub Actions and workflows secure Part 1: Preventing pwn requests"
+// ("Combining pull_request_target workflow trigger with an explicit checkout of an untrusted PR is a dangerous
+// practice"; passive handling is safe, building or installing is not); GitHub Docs "Secure use reference",
+// "Mitigating the risks of untrusted code checkout".
+import type { EsqSelector } from "espyal/query";
+import { str, strs } from "./cypher.esq";
+import { approvalGates, inside, usesValue } from "./contexts.esq";
+import { programIn, WSEXEC } from "./catalogs.esq";
+
+/** Cypher condition: `ShellCommand` `x` runs in or from destination `dest` (a Cypher string, `'.'` = the workspace
+ * root) by its `cd` working directory or its script path. */
+const under0 = (x: string, dest: string) =>
+    `(${dest} = '.' OR regexp_matches(${x}.props, concat('"cwd":\\\\[[^\\\\]]*"(\\\\./)?', ${dest}, '[/"]')) OR ${x}.props CONTAINS concat('"path":"', ${dest}, '/') OR ${x}.props CONTAINS concat('"path":"./', ${dest}, '/'))`;
+/** Cypher condition: `x`'s step has a `working-directory:` under `dest`. */
+const workdirUnder = (x: string, j: string, dest: string) =>
+    `EXISTS { MATCH (${j})-[:HAS_STEP]->(ws:Node {type: 'Step'})-[:DERIVED_FROM]->(:Node {type: 'YAMLMap'})-[:SON]->(wp:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'working-directory'}), (wp)-[:HAS_VALUE]->(wv:Node) WHERE ${inside(x, "ws")} AND (regexp_replace(wv.value, '^\\\\./', '') = ${dest} OR regexp_replace(wv.value, '^\\\\./', '') STARTS WITH concat(${dest}, '/')) }`;
+
+/** Clauses binding `x` to each K-EXEC-WS of job `j` after node `after` (spec §2.3): a later command of the job's scripts that runs repository code (C-WSEXEC, or a script,
+ * interpreter or `source` command running a file, i.e. with a `path` prop) in or from `dest`, or the `uses: ./…`
+ * value of a later step whose local action lies under `dest`. `carry`: the variables to keep. Only the job's own
+ * workflow file is searched (a composite action's inner steps are not). The tests are projected into booleans before
+ * filtering: LadybugDB 0.21 evaluates `regexp_extract` once per
+ * query (avoided), and cannot project EXISTS. */
+export const execRows = (after: string, j: string, dest: string, carry: string): string => {
+    const keep = carry.split(/,\s*/).includes(after) ? carry : `${carry}, ${after}`;
+    return `MATCH (x:Node) WHERE x.type IN ['ShellCommand', 'Scalar'] AND x.file = ${j}.file AND x.startOffset > ${after}.endOffset AND x.endOffset <= ${j}.endOffset
+WITH ${keep}, x, x.startOffset > ${after}.endOffset AND x.type = 'ShellCommand' AND (${programIn("x", WSEXEC)} OR regexp_matches(x.props, '"kind":"(script|interpreter|source)".*"path":')) AS runs, ${under0("x", dest)} AS here
+WITH ${keep}, x, runs, here, x.startOffset > ${after}.endOffset AND x.type = 'Scalar' AND x.value STARTS WITH './' AND (${dest} = '.' OR x.value STARTS WITH concat('./', ${dest}, '/')) AS local
+WITH ${keep}, x, runs, here, local WHERE (runs AND here) OR (runs AND ${workdirUnder("x", j, dest)}) OR (local AND EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node {type: 'Step'})-[:DERIVED_FROM]->(:Node {type: 'YAMLMap'})-[:SON]->(lp:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'uses'}), (lp)-[:HAS_VALUE]->(x) })`;
+};
+
+/** `WITH … RETURN` tail: the earliest `x` (by offset) per `key`, as `anchor`. */
+const firstExec = (key: string) =>
+    `WITH ${key}, min(concat(lpad(string(x.startOffset), 10, '0'), x.id)) AS first RETURN ${key}.id AS id, substring(first, 11, 200) AS anchor`;
+
+/** `MATCH` clauses: `st` a step calling `actions/checkout`, `j` its job, `a` its revision selector (the `ref`
+ * argument, else `repository`: one per checkout, so one finding per checkout and source). */
+const CHECKOUT_ARG = `MATCH (st:Node {type: 'Step'})-[:CALLS_ACTION]->(cr:Node) WHERE cr.name STARTS WITH 'actions/checkout@'
+MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(st)
+MATCH (st)-[:DECLARES]->(a:Node {type: 'Argument'}) WHERE a.name = 'ref' OR (a.name = 'repository' AND NOT EXISTS { MATCH (st)-[:DECLARES]->(:Node {type: 'Argument', name: 'ref'}) })`;
+// The checkout's destination (`path:` normalised, `'.'` = the workspace root), in two variants: LadybugDB's OPTIONAL
+// MATCH nulls the bound step when the optional part is absent, so a checkout without `path:` takes the second.
+const norm = (v: string) => `regexp_replace(regexp_replace(${v}, '^(\\\\./)+', ''), '/+$', '')`;
+const DESTS = [
+    `MATCH (st)-[:DECLARES]->(:Node {type: 'Argument', name: 'path'})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(pv:Node)
+WITH st, j, a, CASE WHEN ${norm("pv.value")} IN ['', '.'] THEN '.' ELSE ${norm("pv.value")} END AS dest`,
+    `WITH st, j, a WHERE NOT EXISTS { MATCH (st)-[:DECLARES]->(:Node {type: 'Argument', name: 'path'}) } WITH st, j, a, '.' AS dest`,
+];
+/** `MATCH` clause: `c` a command that replaces or fetches workspace content from a ref (spec §2.6 untrusted fetch). */
+const FETCH = `MATCH (c:Node {type: 'ShellCommand'}) WHERE (c.name = 'git' AND regexp_matches(c.props, '"args":\\\\["(fetch|pull|checkout|switch|worktree)"')) OR (c.name = 'gh' AND regexp_matches(c.props, '"args":\\\\["pr","checkout"'))
+MATCH (j:Node {type: 'Job'}) WHERE ${inside("c", "j")}`;
+
+/** Checkout sinks (`$ref`): the revision selector of a checkout whose code a later command or local action of the
+ * job runs, anchored at the first such execution (spec §5.2, primary location `$exec`). `gated`: only in jobs with an
+ * approval gate, located at the selector itself (authorization/mutable-ref-after-approval). */
+const gate = (j: string) =>
+    `(${approvalGates(j)
+        .map((g) => `EXISTS { ${g.match} }`)
+        .join(" OR ")})`;
+const checkoutSinks = (gated: boolean): string[] =>
+    DESTS.map(
+        (d) =>
+            `${CHECKOUT_ARG} ${d} ${execRows("st", "j", "dest", "a, j, dest")} ${gated ? `WITH DISTINCT a, j WHERE ${gate("j")} RETURN a.id AS id` : firstExec("a")}`
+    );
+/** Fetch sinks: a `git fetch/pull/checkout/switch/worktree` or `gh pr checkout` followed in the job by a K-EXEC-WS
+ * at the workspace root (git's file effects are not modelled, so the destination is assumed to be the workspace). */
+const fetchSinks = (gated: boolean): string =>
+    `${FETCH} WITH c, j, '.' AS dest ${execRows("c", "j", "dest", "c, j, dest")} ${gated ? `WITH DISTINCT c, j WHERE ${gate("j")} RETURN c.id AS id` : firstExec("c")}`;
+
+/** `$ref` sinks with execution evidence, anchored at the first execution. */
+export const executedCheckouts: EsqSelector = { cypher: [...checkoutSinks(false), fetchSinks(false)] };
+/** `$ref` sinks with execution evidence in a job with an approval gate, located at the selector. */
+export const gatedExecutedCheckouts: EsqSelector = { cypher: [...checkoutSinks(true), fetchSinks(true)] };
+/** Checkout selectors with no execution evidence in their job (checkout-without-execution), anchored at the
+ * checkout's `uses:` value. Fetch commands are left out: without a checkout step there is no `uses:` to report. `$exec` also holds
+ * the repository node, so it is never empty (an empty `uses` binding empties the selector). */
+export const unexecutedCheckouts: EsqSelector = {
+    cypher: `${CHECKOUT_ARG} WITH st, a WHERE NOT a.id IN $exec ${usesValue("st", "u")} RETURN a.id AS id, u.id AS anchor`,
+    uses: { exec: { cypher: [...checkoutSinks(false), "MATCH (r:Node {type: 'Repository'}) RETURN r.id AS id"] } },
+};
+
+const PR_EVENTS = ["pull_request_target", "pull_request_review", "pull_request_review_comment"];
+/** S-SEL (spec §2.1): event fields that select an untrusted revision, by the events that supply them. `sha`: the
+ * field is an immutable commit SHA (GitHub Security Lab Part 4: `head.sha` "provides a reliable and immutable
+ * pointer"; `head.ref` "is susceptible to manipulation"). `*` stands for any array index. */
+export const SEL: { names: string[]; events: string[]; sha: boolean }[] = [
+    {
+        names: [
+            "github.event.pull_request.head.ref",
+            "github.head_ref",
+            "GITHUB_HEAD_REF",
+            "github.event.pull_request.head.repo.full_name",
+        ],
+        events: PR_EVENTS,
+        sha: false,
+    },
+    { names: ["github.event.pull_request.head.sha"], events: PR_EVENTS, sha: true },
+    {
+        names: [
+            "github.event.workflow_run.head_branch",
+            "github.event.workflow_run.head_repository.full_name",
+            "github.event.workflow_run.pull_requests.*.head.ref",
+        ],
+        events: ["workflow_run"],
+        sha: false,
+    },
+    {
+        names: ["github.event.workflow_run.head_sha", "github.event.workflow_run.pull_requests.*.head.sha"],
+        events: ["workflow_run"],
+        sha: true,
+    },
+];
+/** A regular expression matching any of `names` as a whole context property name (`*`: `.*`, `[*]` or `['<i>']`). */
+export const nameRe = (names: string[]): string =>
+    `^(${names.map((n) => n.replace(/\./g, "\\.").replace(/\\\.\*\\\./g, "(\\.\\*|\\[\\*\\]|\\['[^']*'\\])\\.")).join("|")})$`;
+
+/** S-SEL sources: the event fields above, read through expressions or (`GITHUB_HEAD_REF`) the runner variable; the
+ * output of `gh pr view|diff|list`, `gh issue view` or `gh api` (S-CMD, pull request data looked up at run time);
+ * and zero-hop selectors that name a pull request ref literally (`refs/pull/<n>/merge` in a checkout `ref`, a
+ * `pull/…` refspec of a git command, `gh pr checkout`), which are their own sinks (decision Q5). Row kind: what. */
+export const untrustedSelectors: EsqSelector = {
+    cypher: [
+        `MATCH (n:Node) WHERE n.type IN ['ContextProperty', 'RunnerVariable'] AND regexp_matches(n.name, ${str(nameRe(SEL.flatMap((f) => f.names)))}) RETURN n.id AS id, n.name AS kind`,
+        `MATCH (c:Node {type: 'ShellCommand', name: 'gh'})-[:DECLARES]->(o:Node {type: 'StandardStream', name: 'stdout'}) WHERE regexp_matches(c.props, '"args":\\\\["(pr","(view|diff|list)|issue","view|api)"') RETURN o.id AS id, 'gh output' AS kind`,
+        `${CHECKOUT_ARG} MATCH (a)-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(v:Node) WHERE v.value CONTAINS 'pull/' RETURN a.id AS id, 'pull request ref' AS kind`,
+        `MATCH (w:Node {type: 'Word'})-[:FLOWS_TO]->(c:Node {type: 'ShellCommand', name: 'git'}), (w)-[:SON]->(l:Node {type: 'Lit'}) WHERE l.value CONTAINS 'pull/' RETURN c.id AS id, 'pull request ref' AS kind`,
+        `MATCH (c:Node {type: 'ShellCommand', name: 'gh'}) WHERE regexp_matches(c.props, '"args":\\\\["pr","checkout"') RETURN c.id AS id, 'gh pr checkout' AS kind`,
+    ],
+};
+
+/** Exclusion (params $source, $sink): drop a finding unless the sink's workflow (or a local caller's, for a reusable
+ * workflow) has a trigger in `events` that also supplies the source field (a field the trigger does not supply is
+ * empty). Sources other than event fields (command output, literal pull request refs) need only the trigger. Kept
+ * where no workflow encloses the sink (a local action: the caller decides). */
+export const eventGate = (events: string[]): string => {
+    const ok = (t: string) =>
+        `${t}.name IN ${strs(events)} AND (NOT regexp_matches(coalesce(src.name, ''), ${str(nameRe(SEL.flatMap((f) => f.names)))}) OR ${SEL.map((f) => `(regexp_matches(coalesce(src.name, ''), ${str(nameRe(f.names))}) AND ${t}.name IN ${strs(f.events)})`).join(" OR ")})`;
+    return `MATCH (src:Node {id: $source}), (s:Node {id: $sink}), (w:Node {type: 'Workflow'}) WHERE w.file = s.file
+AND NOT EXISTS { MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE ${ok("t")} }
+AND NOT EXISTS { MATCH (cw:Node {type: 'Workflow'})-[:HAS_JOB]->(:Node)-[:CALLS_WORKFLOW]->(w), (cw)-[:HAS_TRIGGER]->(t:Node) WHERE ${ok("t")} }
+RETURN w.id AS id`;
+};
+
+/** B-CO-GUARD (interceptor, barrier; spec §2.5): actions/checkout v4.4.0 (resolved by commit or exact tag) refuses
+ * to check out fork pull request head or merge commits under pull_request_target and pull-request workflow_run unless
+ * `allow-unsafe-pr-checkout` is true (actions/checkout src/unsafe-pr-checkout-helper.ts). Not under a major tag. */
+export const checkoutGuard = `MATCH (a:Node {id: $sink})<-[:DECLARES]-(st:Node {type: 'Step'})-[ca:CALLS_ACTION]->(:Node)
+WHERE a.type = 'Argument' AND ca.props CONTAINS '"version":"v4.4.0"' AND regexp_matches(ca.props, '"match":"(revision|tag)"')
+AND NOT EXISTS { MATCH (st)-[:DECLARES]->(:Node {type: 'Argument', name: 'allow-unsafe-pr-checkout'})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(u:Node) WHERE lower(u.value) <> 'false' }
+RETURN st.id AS id, 'checkout-guard' AS kind, 'actions/checkout v4.4.0 refuses fork pull request code under pull_request_target and workflow_run' AS text, 'actions/checkout v4.4.0 refuses to check out fork pull request head or merge commits under pull_request_target and pull-request workflow_run runs unless allow-unsafe-pr-checkout is true (actions/checkout src/unsafe-pr-checkout-helper.ts)' AS barrier`;
+
+/** I-GATE (interceptor, guard; spec §5.0): an approval gate on the sink's job lowers confidence; never a barrier, as
+ * the settings that make a gate effective are not in the repository (Q13). */
+export const gateGuards: string[] = approvalGates("j").map(
+    (g) =>
+        `MATCH (s:Node {id: $sink}), (j:Node {type: 'Job'}) WHERE ${inside("s", "j")} ${g.match} RETURN g.id AS id, 'approval-gate' AS kind, ${g.text} AS text`
+);

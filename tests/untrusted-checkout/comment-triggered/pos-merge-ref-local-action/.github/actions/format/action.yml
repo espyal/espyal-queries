@@ -1,0 +1,6 @@
+name: format
+runs:
+  using: composite
+  steps:
+    - run: echo format
+      shell: bash

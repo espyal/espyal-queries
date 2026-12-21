@@ -1,0 +1,6 @@
+name: lint
+runs:
+  using: composite
+  steps:
+    - run: echo lint
+      shell: bash

@@ -1,0 +1,52 @@
+import type { EsqFlowRule } from "espyal/query";
+import { eventGate, untrustedSelectors, unexecutedCheckouts } from "../../lib/checkout.esq";
+
+const PRIVILEGED_PR_EVENTS = [
+    "pull_request_target",
+    "workflow_run",
+    "issue_comment",
+    "issues",
+    "discussion_comment",
+    "pull_request_review",
+    "pull_request_review_comment",
+];
+
+export default {
+    id: "untrusted-checkout/checkout-without-execution",
+    kind: "flow",
+    name: "PR code checked out in a privileged workflow",
+    message: "This checkout fetches untrusted pull request code in a privileged workflow; no execution of it was found",
+    description:
+        "The checkout half of the pwn-request pattern: a pull_request_target, workflow_run or comment-triggered workflow checks out a pull request's (or the triggering run's) code, but no later command or local action of the job was found to run it. Passive handling (diff, grep, reading files as data) is safe, so this is a hardening finding: code may still run through programs the analysis does not model, and the job's secrets and token sit next to attacker-controlled files.",
+    invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
+    severity: "medium",
+    cwe: ["CWE-829"],
+    taxonomy: ["T-PPE-01", "T-PPE-02", "T-PPE-03"],
+    context:
+        "Workflows triggered by pull_request_target, workflow_run, issue_comment, issues, discussion_comment or pull request review events; the checkout's job has no recognised execution of the checked-out code.",
+    requires: {
+        nodeTypes: ["Step", "Argument", "ExternalReference", "ContextProperty", "ShellCommand", "Scalar", "Trigger"],
+        relationships: ["CALLS_ACTION", "DECLARES", "HAS_STEP", "FLOWS_TO", "HAS_TRIGGER"],
+    },
+    sources: untrustedSelectors,
+    sinks: unexecutedCheckouts,
+    exclusions: [eventGate(PRIVILEGED_PR_EVENTS)],
+    interceptors: [
+        // Lowers confidence one level (spec: capped medium): the risk depends on execution the graph does not show.
+        `MATCH (a:Node {id: $sink}) RETURN a.id AS id, 'no-execution' AS kind, 'no execution of the checked-out code was found in this job' AS text`,
+    ],
+    accept: "possible",
+    limitations: [
+        "Execution is recognised by command (repository scripts, local actions, a catalog of build and test tools); anything else that loads the checked-out files as code is not seen, which is why this rule exists.",
+        "Fetches by git or gh without a checkout step are not reported here (they have no uses: to locate); with a later execution they are reported by the untrusted-checkout rules.",
+        "Status stays as the engine derives it; the rule lowers confidence with an annotation instead of capping it.",
+    ],
+    remediation:
+        "Avoid checking out pull request code in privileged workflows. If the files are only compared or read, check them out into a separate directory with persist-credentials: false, never run anything from it, and keep secrets out of the job (permissions: {}).",
+    references: [
+        "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+        "https://docs.github.com/en/actions/reference/security/secure-use#mitigating-the-risks-of-untrusted-code-checkout",
+    ],
+    tags: ["untrusted-checkout", "hardening"],
+    ruleset: ["strict"],
+} satisfies EsqFlowRule;

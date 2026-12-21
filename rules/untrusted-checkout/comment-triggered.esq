@@ -1,0 +1,52 @@
+import type { EsqFlowRule } from "espyal/query";
+import { eventGate, executedCheckouts, gateGuards, untrustedSelectors } from "../../lib/checkout.esq";
+
+const COMMENT_EVENTS = [
+    "issue_comment",
+    "issues",
+    "discussion_comment",
+    "pull_request_review",
+    "pull_request_review_comment",
+];
+
+export default {
+    id: "untrusted-checkout/comment-triggered",
+    kind: "flow",
+    name: "PR code fetched and executed by a comment- or review-triggered workflow",
+    message:
+        "Code from the pull request, fetched by a comment- or review-triggered workflow, runs here with the base repository's secrets and token",
+    description:
+        "An issue_comment (or issues, discussion_comment, pull request review) workflow runs from the default branch with the base repository's secrets and token. When it checks out the commented pull request (refs/pull/<n>/head or merge, a head SHA or branch looked up with gh, gh pr checkout, git fetch of the pull request ref) and then runs code from it, the pull request author's code runs with those privileges. A comment command word is not an authorisation: anyone can comment.",
+    invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
+    severity: "critical",
+    cwe: ["CWE-829", "CWE-94"],
+    taxonomy: ["T-PPE-03"],
+    context:
+        "Workflows triggered by issue_comment, issues, discussion_comment, pull_request_review or pull_request_review_comment (review events: privileged only for same-repository pull requests, which the workflow cannot tell apart); the checkout and the execution are in the same job.",
+    requires: {
+        nodeTypes: ["Step", "Argument", "ExternalReference", "ContextProperty", "ShellCommand", "Scalar", "Trigger"],
+        relationships: ["CALLS_ACTION", "DECLARES", "HAS_STEP", "FLOWS_TO", "CALLS_SCRIPT", "HAS_TRIGGER"],
+    },
+    sources: untrustedSelectors,
+    sinks: executedCheckouts,
+    exclusions: [eventGate(COMMENT_EVENTS)],
+    interceptors: gateGuards,
+    accept: "possible",
+    limitations: [
+        "Execution is recognised by command: repository scripts and local actions, and build or test tools of a catalog (npm/yarn/pnpm, make, pip install of the project, pytest, tox, cargo, go test, gradle, mvn, docker build, …). A tool outside the catalog that loads repository files as code is missed; passive reads (diff, grep, cat) are not executions.",
+        "Build tools are not linked to the checked-out files in the graph: a catalog command is counted when it runs in or under the checkout's destination (cd, working-directory) after the checkout in the same job.",
+        "git fetch/checkout and gh pr checkout are not modelled as writing the workspace: they are assumed to replace the workspace root, and the confidence follows the flow into their arguments.",
+        "Repository settings (fork pull request approval, environment reviewers) are not visible; an approval gate lowers confidence but never suppresses.",
+        "actions/checkout's fork guard (v4.4.0) does not apply to issue_comment, and git/gh commands bypass it.",
+        "Under pull_request_review(_comment) from a fork the run is unprivileged; the workflow cannot tell fork and same-repository pull requests apart, so these are reported at the same confidence.",
+    ],
+    remediation:
+        "Do not build or test pull request code in a comment-triggered workflow. If a maintainer command must trigger a build, check the commenter's permission through the API, pin the head SHA the maintainer approved, and run the code in a job without secrets and with permissions: {}; or label the pull request and let a pull_request workflow do the work.",
+    references: [
+        "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+        "https://docs.github.com/en/actions/reference/security/secure-use#mitigating-the-risks-of-untrusted-code-checkout",
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+    ],
+    tags: ["untrusted-checkout", "pwn-request", "comment-trigger"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

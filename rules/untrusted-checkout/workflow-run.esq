@@ -1,0 +1,43 @@
+import type { EsqFlowRule } from "espyal/query";
+import { checkoutGuard, eventGate, executedCheckouts, gateGuards, untrustedSelectors } from "../../lib/checkout.esq";
+
+export default {
+    id: "untrusted-checkout/workflow-run",
+    kind: "flow",
+    name: "Triggering run's code checked out and executed in a workflow_run workflow",
+    message:
+        "Code from the triggering run's head commit runs here, in a workflow_run job that has the base repository's secrets and token",
+    description:
+        "A workflow_run workflow runs with the base repository's secrets and token after another workflow, often a fork pull request's, completes. Checking out that run's head commit or branch (workflow_run.head_sha, head_branch, head_repository, pull_requests[*].head) and then running code from it (a repository script, a local action, a build or test tool) runs the pull request author's code with those privileges.",
+    invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
+    severity: "critical",
+    cwe: ["CWE-829", "CWE-94"],
+    taxonomy: ["T-PPE-02"],
+    context:
+        "Workflows triggered by workflow_run (or reusable workflows such a workflow calls); the checkout and the execution are in the same job. Only workflow_run fields (and pull request refs named literally or looked up with gh) select the revision: pull request fields are empty under workflow_run.",
+    requires: {
+        nodeTypes: ["Step", "Argument", "ExternalReference", "ContextProperty", "ShellCommand", "Scalar", "Trigger"],
+        relationships: ["CALLS_ACTION", "DECLARES", "HAS_STEP", "FLOWS_TO", "CALLS_SCRIPT", "HAS_TRIGGER"],
+    },
+    sources: untrustedSelectors,
+    sinks: executedCheckouts,
+    exclusions: [eventGate(["workflow_run"])],
+    interceptors: [checkoutGuard, ...gateGuards],
+    accept: "possible",
+    limitations: [
+        "Execution is recognised by command: repository scripts and local actions, and build or test tools of a catalog (npm/yarn/pnpm, make, pip install of the project, pytest, tox, cargo, go test, gradle, mvn, docker build, …). A tool outside the catalog that loads repository files as code is missed; passive reads (diff, grep, cat) are not executions.",
+        "Build tools are not linked to the checked-out files in the graph: a catalog command is counted when it runs in or under the checkout's destination (cd, working-directory) after the checkout in the same job.",
+        "git fetch/checkout and gh pr checkout are not modelled as writing the workspace: they are assumed to replace the workspace root, and the confidence follows the flow into their arguments.",
+        "Repository settings (fork pull request approval, environment reviewers) are not visible; an approval gate lowers confidence but never suppresses.",
+    ],
+    remediation:
+        "Do not check out or run the triggering run's code in a workflow_run workflow. Pass results from the unprivileged workflow as artifacts, treat them as data (download to a temporary directory, validate), and keep secrets and write permissions away from any job that runs untrusted code.",
+    references: [
+        "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+        "https://docs.github.com/en/actions/reference/security/secure-use#mitigating-the-risks-of-untrusted-code-checkout",
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run",
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+    ],
+    tags: ["untrusted-checkout", "pwn-request", "workflow_run"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

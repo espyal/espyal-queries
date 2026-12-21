@@ -1,0 +1,11 @@
+on: pull_request_target
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr
+          git checkout pr
+          cargo bench --no-run
+          cargo test

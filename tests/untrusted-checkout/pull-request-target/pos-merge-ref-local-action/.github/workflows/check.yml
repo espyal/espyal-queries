@@ -1,0 +1,12 @@
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ github.event.number }}/merge
+      - name: Lint
+        uses: ./.github/actions/lint

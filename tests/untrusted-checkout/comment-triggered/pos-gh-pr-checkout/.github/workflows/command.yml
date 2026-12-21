@@ -1,0 +1,14 @@
+on:
+  issue_comment:
+    types: [created]
+jobs:
+  test:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/test')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh pr checkout ${{ github.event.issue.number }}
+          make test
+        env:
+          GH_TOKEN: ${{ secrets.BOT_TOKEN }}

@@ -1,0 +1,15 @@
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.workflow_run.head_repository.full_name }}
+          ref: ${{ github.event.workflow_run.head_branch }}
+      - run: |
+          pip install -e .
+          python -m pytest

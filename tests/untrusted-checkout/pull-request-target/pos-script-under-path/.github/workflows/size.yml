@@ -1,0 +1,15 @@
+on: pull_request_target
+jobs:
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          path: head
+      - run: |
+          ./scripts/report.sh
+          cd head
+          ./scripts/size.sh

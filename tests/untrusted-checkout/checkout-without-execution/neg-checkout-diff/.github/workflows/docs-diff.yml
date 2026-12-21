@@ -1,0 +1,9 @@
+on: pull_request_target
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh pr diff ${{ github.event.pull_request.number }} > docs.diff
+        env:
+          GH_TOKEN: ${{ github.token }}

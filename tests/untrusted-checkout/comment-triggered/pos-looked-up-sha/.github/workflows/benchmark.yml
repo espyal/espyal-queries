@@ -1,0 +1,16 @@
+on:
+  issue_comment:
+    types: [created]
+jobs:
+  bench:
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/bench')
+    runs-on: ubuntu-latest
+    steps:
+      - id: pr
+        run: echo "sha=$(gh pr view ${{ github.event.issue.number }} --json headRefOid -q .headRefOid)" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.sha }}
+      - run: tox -e bench
