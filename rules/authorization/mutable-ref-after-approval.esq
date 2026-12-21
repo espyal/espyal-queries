@@ -1,0 +1,64 @@
+import type { EsqFlowRule } from "espyal/query";
+import { eventGate, gatedExecutedCheckouts, nameRe, SEL, untrustedSelectors } from "../../lib/checkout.esq";
+import { str } from "../../lib/cypher.esq";
+
+const SHA_FIELDS = SEL.filter((f) => f.sha).flatMap((f) => f.names);
+
+export default {
+    id: "authorization/mutable-ref-after-approval",
+    kind: "flow",
+    name: "Approved run checks out a mutable PR ref",
+    message:
+        "This job is gated by an approval (label, environment or command comment) but checks out a pull request ref the author can move after the approval",
+    description:
+        "A privileged workflow waits for a maintainer's approval (a label, an environment with reviewers, a /command comment) and then checks out and runs the pull request's code by a mutable reference: the head branch (head.ref, github.head_ref, workflow_run.head_branch) or refs/pull/<n>/head|merge. Between the approval and the checkout the author can push new commits, so the code that runs is not the code that was reviewed (time of check, time of use).",
+    invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
+    severity: "high",
+    cwe: ["CWE-367"],
+    taxonomy: ["T-AUTH-02"],
+    context:
+        "Jobs of pull_request_target, workflow_run, issue_comment and review-triggered workflows with an approval gate on the job or a job it needs, whose checked-out code is then executed.",
+    requires: {
+        nodeTypes: ["Step", "Argument", "ContextProperty", "ShellCommand", "Condition", "Trigger", "Job"],
+        relationships: [
+            "CALLS_ACTION",
+            "DECLARES",
+            "HAS_STEP",
+            "FLOWS_TO",
+            "HAS_CONDITION",
+            "DEPENDS_ON",
+            "HAS_TRIGGER",
+        ],
+    },
+    sources: untrustedSelectors,
+    sinks: gatedExecutedCheckouts,
+    exclusions: [
+        eventGate([
+            "pull_request_target",
+            "workflow_run",
+            "issue_comment",
+            "issues",
+            "discussion_comment",
+            "pull_request_review",
+            "pull_request_review_comment",
+        ]),
+    ],
+    interceptors: [
+        // B-IMMUTABLE-REF: the checked-out revision is a commit SHA from the event, fixed when the run was triggered.
+        `MATCH (src:Node {id: $source}) WHERE regexp_matches(coalesce(src.name, ''), ${str(nameRe(SHA_FIELDS))}) RETURN src.id AS id, 'immutable-ref' AS kind, concat('the checkout selects ', src.name) AS text, 'the revision is the head commit SHA of the event, which a later push cannot change (GitHub Security Lab Part 4: head.sha provides a reliable and immutable pointer)' AS barrier`,
+    ],
+    accept: "possible",
+    limitations: [
+        "Approval gates are recognised in the workflow (labeled type filter, environment:, if: on a label, review state or comment command, in the job or a job it needs); whether an environment really has required reviewers is a repository setting.",
+        "A head SHA looked up at run time (gh pr view, the API) is treated as mutable: it is read after the approval.",
+        "Execution evidence and git/gh fetch handling as in the untrusted-checkout rules.",
+    ],
+    remediation:
+        "Check out the commit SHA that was approved: github.event.pull_request.head.sha (fixed when the labeled or review event fired), or for comment commands the SHA the approver names, and verify it before running anything.",
+    references: [
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+        "https://cwe.mitre.org/data/definitions/367.html",
+    ],
+    tags: ["authorization", "toctou", "untrusted-checkout"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;
