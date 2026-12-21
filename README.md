@@ -4,8 +4,8 @@ Security queries for [Espyal](https://espyal.com), the graph-based static analys
 builds a neutral program-analysis graph of a repository's GitHub Actions workflows, actions, shell and JavaScript; the
 queries here decide what in that graph is a vulnerability.
 
-Full documentation: [query authoring](https://espyal.com/docs/queries/authoring),
-[installation and development](https://espyal.com/docs/queries/packages), [rule metadata](https://espyal.com/docs/queries/metadata).
+Full documentation: [query authoring](https://espyal.com/queries/authoring),
+[installation and development](https://espyal.com/queries/packages), [rule metadata](https://espyal.com/queries/metadata).
 
 ## Install and run
 
