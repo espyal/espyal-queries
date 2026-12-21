@@ -1,0 +1,11 @@
+// Sinks: where a value becomes code or reaches a sensitive place.
+import type { EsqSelector } from "espyal/query";
+import { node, prop } from "./cypher.esq";
+
+/** A `${{ }}` expression substituted into script text (`run:` of a workflow or composite action) before the shell
+ * parses it: an edge `FLOWS_TO {channel: command-text}` into the step's Script. Any shell, parsed or not, because the
+ * substitution happens before the shell runs (GitHub Docs, script injections). The Expression is its own anchor: its
+ * location is the exact `${{ }}` span. */
+export const runScriptText: EsqSelector = {
+    cypher: `MATCH ${node("e", "Expression")}-[r:FLOWS_TO]->${node("s", "Script")} WHERE ${prop("r", "channel", "command-text")} RETURN DISTINCT e.id AS id`,
+};

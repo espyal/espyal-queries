@@ -1,0 +1,91 @@
+// Untrusted inputs: event fields an attacker controls, per event that supplies them, and the gate that keeps a
+// finding only where the workflow is triggered by such an event. Basis: GitHub Docs "Security hardening for GitHub
+// Actions: understanding the risk of script injections" (untrusted input suffixes) and GitHub Security Lab, "Keeping
+// your GitHub Actions and workflows secure Part 2: Untrusted input".
+import type { EsqSelector } from "espyal/query";
+import { node, strs } from "./cypher.esq";
+
+/** Events by class. UP: an untrusted actor triggers a run with the base repository's privileges. UU: an untrusted
+ * actor triggers an unprivileged run (fork pull requests: read-only token, no secrets). */
+export const UP = [
+    "pull_request_target",
+    "workflow_run",
+    "issue_comment",
+    "issues",
+    "discussion",
+    "discussion_comment",
+    "gollum",
+];
+export const UU = ["pull_request", "pull_request_review", "pull_request_review_comment"];
+
+type Field = { names: string[]; privileged: string[]; unprivileged: string[] };
+const PR = ["title", "body", "head.ref", "head.label", "head.repo.default_branch"];
+const COMMIT = ["message", "author.email", "author.name"];
+
+/** Attacker-controlled event fields. `privileged`: the events that supply the field to a privileged run;
+ * `unprivileged`: events that supply it only to runs whose author already controls the code (fork pull requests). */
+export const FIELDS: Field[] = [
+    {
+        names: [...PR.map((f) => `github.event.pull_request.${f}`), "github.head_ref"],
+        privileged: ["pull_request_target"],
+        unprivileged: UU,
+    },
+    {
+        names: ["github.event.issue.title", "github.event.issue.body"],
+        privileged: ["issues", "issue_comment"],
+        unprivileged: [],
+    },
+    // Comment and review bodies are written by the commenter, who need not be the PR author: privileged for a
+    // same-repository pull request, whose run gets secrets.
+    {
+        names: ["github.event.comment.body"],
+        privileged: ["issue_comment", "pull_request_review_comment", "discussion_comment"],
+        unprivileged: [],
+    },
+    { names: ["github.event.review.body"], privileged: ["pull_request_review"], unprivileged: [] },
+    {
+        names: ["github.event.discussion.title", "github.event.discussion.body"],
+        privileged: ["discussion", "discussion_comment"],
+        unprivileged: [],
+    },
+    {
+        names: ["github.event.pages.*.page_name", "github.event.pages.*.title"],
+        privileged: ["gollum"],
+        unprivileged: [],
+    },
+    // Commit messages and authors of merged third-party contributions.
+    {
+        names: [
+            ...COMMIT.map((f) => `github.event.head_commit.${f}`),
+            ...COMMIT.map((f) => `github.event.commits.*.${f}`),
+        ],
+        privileged: ["push", "merge_group"],
+        unprivileged: [],
+    },
+    {
+        names: [
+            "github.event.workflow_run.head_branch",
+            "github.event.workflow_run.display_title",
+            "github.event.workflow_run.pull_requests.*.head.ref",
+            ...COMMIT.map((f) => `github.event.workflow_run.head_commit.${f}`),
+        ],
+        privileged: ["workflow_run"],
+        unprivileged: [],
+    },
+];
+
+/** Event fields an attacker controls, as the ContextProperty nodes expressions read. Row kind: the field. */
+export const untrustedEventFields: EsqSelector = {
+    cypher: `MATCH ${node("n", "ContextProperty")} WHERE n.name IN ${strs(FIELDS.flatMap((f) => f.names))} RETURN n.id AS id, n.name AS kind`,
+};
+
+/** Exclusion (params $source, $sink): drop a finding whose workflow has no trigger that supplies the source field to
+ * a privileged run. A field read in a workflow its events never reach is empty, not attacker text; under fork-only
+ * pull request triggers the author already controls the code that runs. Kept where the caller decides the event: a
+ * reusable workflow (`workflow_call`) or a location outside a workflow file (a local action). */
+export const privilegedEventGate = `MATCH (src:Node {id: $source}), (s:Node {id: $sink}), ${node("w", "Workflow")}
+WHERE w.file = s.file AND NOT EXISTS {
+    MATCH (w)-[:HAS_TRIGGER]->(t:Node)
+    WHERE t.name = 'workflow_call' OR ${FIELDS.map((f) => `(src.name IN ${strs(f.names)} AND t.name IN ${strs(f.privileged)})`).join(" OR ")}
+}
+RETURN w.id AS id`;

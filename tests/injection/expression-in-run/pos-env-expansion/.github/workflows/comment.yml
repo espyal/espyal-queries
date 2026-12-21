@@ -1,0 +1,8 @@
+on: issue_comment
+env:
+  BODY: ${{ github.event.comment.body }}
+jobs:
+  reply:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./scripts/reply.sh "${{ env.BODY }}"

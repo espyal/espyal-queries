@@ -1,0 +1,8 @@
+on: pull_request_target
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/greet
+        with:
+          branch: ${{ github.event.pull_request.head.ref }}

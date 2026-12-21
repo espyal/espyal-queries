@@ -1,0 +1,40 @@
+import type { EsqFlowRule } from "espyal/query";
+import { privilegedEventGate, untrustedEventFields } from "../../lib/sources.esq";
+import { runScriptText } from "../../lib/sinks.esq";
+
+export default {
+    id: "injection/expression-in-run",
+    kind: "flow",
+    name: "Untrusted input expanded into run: script text",
+    message: "An attacker-controlled value is substituted into the script of this run: step before the shell parses it",
+    description:
+        "An event field an attacker controls (an issue or pull request title, a comment body, a branch name, a commit message, …) reaches a ${{ }} expansion inside run: of a workflow or composite action, directly or through env, inputs, outputs or matrix values. GitHub substitutes the text into the script before the shell runs, so the value becomes shell code.",
+    invariant: "Attacker-controlled data never becomes part of the code a privileged run executes.",
+    severity: "high",
+    cwe: ["CWE-78", "CWE-94"],
+    taxonomy: ["T-INJ-01"],
+    context:
+        "Workflows triggered by an event that supplies the field to a privileged run (issues, issue_comment, pull_request_target, workflow_run, discussion, gollum, push for commit messages, …); reusable workflows and local actions, whose caller decides the event.",
+    requires: {
+        nodeTypes: ["ContextProperty", "Expression", "Script", "Workflow", "Trigger"],
+        relationships: ["FLOWS_TO", "HAS_TRIGGER"],
+    },
+    sources: untrustedEventFields,
+    sinks: runScriptText,
+    exclusions: [privilegedEventGate],
+    accept: "possible",
+    limitations: [
+        "A value passed to an external action that is not modelled ends there (opaque) and is not followed into scripts the action runs.",
+        "Event fields are matched by the context property they read; a whole event object serialised with toJSON() is not a source yet.",
+        "Under fork-only pull_request triggers the finding is dropped: the pull request author already controls the code that runs.",
+    ],
+    remediation:
+        'Do not expand untrusted values with ${{ }} inside run:. Pass them through env: (env: TITLE: ${{ github.event.issue.title }}) and use the shell variable, quoted: "$TITLE".',
+    references: [
+        "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#understanding-the-risk-of-script-injections",
+        "https://securitylab.github.com/resources/github-actions-untrusted-input/",
+        "https://cwe.mitre.org/data/definitions/78.html",
+    ],
+    tags: ["injection", "shell"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

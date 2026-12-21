@@ -1,0 +1,70 @@
+// Validate the pack, compile every query, then run each rule on its test repositories: tests/<rule-id>/pos-<case>/
+// must be reported, neg-<case>/ must not (a neg-<case> named like a pos-<case> is that case's patched control, and every
+// rule needs one). Optional <case>.expect.json: the exact findings, as sorted "file:line" strings ("file:line
+// [suppressed]" for a finding a barrier suppresses). `npm test -- <rule-id>` runs one rule.
+import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkCypher, loadQueryPack, openRepository, runRules, selectRules } from "espyal";
+
+const root = new URL("..", import.meta.url).pathname;
+const pack = await loadQueryPack(root);
+let failed = pack.errors.length;
+for (const e of pack.errors) console.error(`invalid: ${e}`);
+
+const empty = mkdtempSync(join(tmpdir(), "esq-empty-"));
+const scratch = await openRepository(empty);
+for (const e of await checkCypher(scratch.db, pack.rules)) {
+    console.error(`cypher: ${e}`);
+    failed++;
+}
+await scratch.db.close();
+rmSync(empty, { recursive: true });
+
+const only = process.argv[2];
+const where = (f) => `${f.location.file}:${f.location.startLine}${f.suppression ? " [suppressed]" : ""}`;
+for (const rule of pack.rules) {
+    if (only && rule.id !== only) continue;
+    const dir = join(root, "tests", rule.id);
+    const cases = existsSync(dir)
+        ? readdirSync(dir, { withFileTypes: true })
+              .filter((e) => e.isDirectory() && /^(pos|neg)-/.test(e.name))
+              .map((e) => e.name)
+              .sort()
+        : [];
+    const named = (kind) => cases.filter((c) => c.startsWith(`${kind}-`)).map((c) => c.slice(4));
+    const missing = [
+        !named("pos").length && "a pos-<case>",
+        !named("neg").length && "a neg-<case>",
+        !named("pos").some((c) => named("neg").includes(c)) && "a patched control (neg-<case> named like a pos-<case>)",
+    ].filter(Boolean);
+    if (missing.length) {
+        console.error(`missing: tests/${rule.id}/ needs ${missing.join(", ")}`);
+        failed++;
+    }
+    const { rules, report } = selectRules(pack.rules, rule.id);
+    for (const name of cases) {
+        const target = await openRepository(join(dir, name));
+        try {
+            const res = await runRules(target, rules, { report });
+            const mine = res.findings.filter((f) => f.ruleId === rule.id);
+            const fired = mine.some((f) => !f.suppression);
+            const expectFile = join(dir, `${name}.expect.json`);
+            const expect = existsSync(expectFile) ? JSON.parse(readFileSync(expectFile, "utf-8")).sort() : null;
+            const got = mine.map(where).sort();
+            const exact = !expect || JSON.stringify(got) === JSON.stringify(expect);
+            const ok = !res.errors.length && fired === name.startsWith("pos-") && exact;
+            if (!ok) failed++;
+            console.log(
+                `${ok ? "ok  " : "FAIL"} ${rule.id} ${name} (${got.length} finding(s))${res.errors.map((e) => ` ${e.message}`).join("")}`
+            );
+            if (!exact) console.log(`     findings: got ${JSON.stringify(got)}, want ${JSON.stringify(expect)}`);
+            if (!ok && !exact) continue;
+            if (!ok) for (const f of mine) console.log(`     ${where(f)} ${f.confidence} ${f.status}: ${f.message}`);
+        } finally {
+            await target.db.close();
+        }
+    }
+}
+console.log(failed ? `${failed} failure(s)` : `all ${pack.rules.length} rules pass`);
+process.exit(failed ? 1 : 0);

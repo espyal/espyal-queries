@@ -1,0 +1,16 @@
+// Cypher helpers shared by the queries: quoting, node patterns over Espyal's single Node table, and matching keys of
+// the JSON `props` column. Pitfall: in LadybugDB `CONTAINS` binds tighter than `+`, so build strings with concat().
+
+/** A Cypher string literal. */
+export const str = (v: string): string => `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
+/** A Cypher list of string literals. */
+export const strs = (vs: readonly string[]): string => `[${vs.map(str).join(", ")}]`;
+
+/** `(v:Node {type: '<type>'})`. */
+export const node = (v: string, type: string): string => `(${v}:Node {type: ${str(type)}})`;
+
+/** `v.props` has the key `k` with the JSON value `val`. Graph.addNode writes JSON.stringify (no spaces), so the pair
+ * text is exact. shortcut: can also match the same key inside a nested object; no rule has hit that yet. */
+export const prop = (v: string, k: string, val: string | boolean | number): string =>
+    `${v}.props CONTAINS ${str(`"${k}":${JSON.stringify(val)}`)}`;

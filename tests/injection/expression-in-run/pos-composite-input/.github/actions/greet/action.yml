@@ -1,0 +1,9 @@
+name: greet
+inputs:
+  branch:
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "Thanks for the pull request from ${{ inputs.branch }}"

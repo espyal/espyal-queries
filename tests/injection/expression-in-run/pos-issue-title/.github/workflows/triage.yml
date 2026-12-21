@@ -1,0 +1,14 @@
+name: triage
+on:
+  issues:
+    types: [opened]
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Classify
+        run: |
+          echo "classifying"
+          echo "${{ github.event.issue.title }}" | grep -qi bug && echo "kind=bug" >> "$GITHUB_OUTPUT"
