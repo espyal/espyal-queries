@@ -1,0 +1,57 @@
+import type { EsqGraphRule } from "espyal/query";
+import { node, str, strs } from "../../lib/cypher.esq";
+import { triggeredBy } from "../../lib/contexts.esq";
+import { HOSTED_LABEL } from "../../lib/catalogs.esq";
+import { UP, UU } from "../../lib/sources.esq";
+import { keyValue } from "../../lib/policy.esq";
+
+const PUBLIC = [...UU, ...UP];
+const job = `MATCH ${node("w", "Workflow")}-[:HAS_JOB]->(j:Node), ${keyValue("j", "runs-on", "v")} WHERE ${triggeredBy("w", PUBLIC)}`;
+// A label scalar `l` of the runs-on value `v`: the scalar itself, a sequence item, or (mapping form) `labels:`.
+const someLabel = (pred: string) =>
+    `(EXISTS { MATCH (v)-[:SON*0..1]->(l:Node {type: 'Scalar'}) WHERE ${pred} } OR EXISTS { MATCH (v)-[:SON]->(:Node {type: 'Pair', name: 'labels'})-[:HAS_VALUE]->(:Node)-[:SON*0..1]->(l:Node {type: 'Scalar'}) WHERE ${pred} })`;
+const hosted = (x: string) => `lower(${x}) =~ ${str(HOSTED_LABEL)}`;
+const MATRIX_REF = "\\$\\{\\{\\s*matrix\\.([A-Za-z0-9_-]+)\\s*\\}\\}";
+// `${{ matrix.X }}` whose every value in the job's strategy.matrix is a GitHub-hosted label.
+const matrixHosted = `(l.value =~ ${str(MATRIX_REF)} AND EXISTS { MATCH (j)-[:DECLARES]->(mv:Node {type: 'MatrixVariable'}) WHERE mv.name = regexp_extract(l.value, ${str(MATRIX_REF)}, 1) } AND NOT EXISTS { MATCH (j)-[:DECLARES]->(mv:Node {type: 'MatrixVariable'})-[:DERIVED_FROM]->(:Node)-[:HAS_VALUE]->(:Node)-[:SON*0..1]->(it:Node {type: 'Scalar'}) WHERE mv.name = regexp_extract(l.value, ${str(MATRIX_REF)}, 1) AND NOT ${hosted("it.value")} })`;
+const selfHosted = `(${someLabel("lower(l.value) = 'self-hosted'")} OR EXISTS { MATCH (v)-[:SON]->(:Node {type: 'Pair', name: 'group'}) })`;
+const evidence = `OPTIONAL MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE t.name IN ${strs(PUBLIC)} WITH v, j, collect(t.id) AS ts`;
+
+export default {
+    id: "runners/self-hosted-on-public-trigger",
+    kind: "graph",
+    name: "Self-hosted runner reachable from fork-triggerable events",
+    message:
+        "This job runs on a self-hosted (or non-GitHub-hosted) runner and is triggered by an event a fork can cause",
+    description:
+        "The job's runs-on names self-hosted, a runner group, or labels that are not GitHub-hosted runner labels, and its workflow is triggered by an event any account can cause (pull_request from a fork, pull_request_target, issue_comment, issues, workflow_run, …). Code or input from that actor then runs on a machine that is not wiped after the job and may reach the organisation's network and other jobs' data.",
+    invariant: "Untrusted code never runs on a persistent, privileged runner.",
+    severity: "high",
+    cwe: ["CWE-250", "CWE-668"],
+    taxonomy: ["T-RUN-01"],
+    context:
+        "Jobs of workflows with a fork-reachable trigger (UU or UP classes), directly or through a local caller of a reusable workflow.",
+    requires: {
+        nodeTypes: ["Workflow", "Job", "Trigger", "Pair", "Scalar", "MatrixVariable"],
+        relationships: ["HAS_JOB", "HAS_TRIGGER", "DERIVED_FROM", "SON", "HAS_VALUE", "DECLARES"],
+    },
+    match: {
+        cypher: [
+            `${job} AND ${selfHosted} ${evidence} RETURN v.id AS id, 'self-hosted' AS kind, [j.id] + ts AS evidence`,
+            `${job} AND NOT ${selfHosted} AND ${someLabel(`NOT ${hosted("l.value")} AND NOT ${matrixHosted}`)} ${evidence} RETURN v.id AS id, 'label not GitHub-hosted, or an expression' AS kind, 'possible' AS certainty, [j.id] + ts AS evidence`,
+        ],
+    },
+    limitations: [
+        "Repository visibility, the fork pull request approval policy and runner ephemerality are settings, not visible in the files.",
+        "Custom labels can name GitHub larger runners, so labels outside the GitHub-hosted list and runs-on expressions are reported as possible.",
+        "A runs-on expression is resolved only for ${{ matrix.<name> }} over literal strategy.matrix values.",
+    ],
+    remediation:
+        "Run fork-reachable jobs on GitHub-hosted runners, or on ephemeral, isolated self-hosted runners in a group not shared with trusted workflows.",
+    references: [
+        "https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners",
+        "https://docs.github.com/en/actions/reference/runners/github-hosted-runners",
+    ],
+    tags: ["runners"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;

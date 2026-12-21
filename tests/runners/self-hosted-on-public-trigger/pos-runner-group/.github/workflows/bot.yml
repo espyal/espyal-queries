@@ -1,0 +1,10 @@
+on: issue_comment
+permissions:
+  contents: read
+jobs:
+  respond:
+    runs-on:
+      group: build-fleet
+      labels: [linux]
+    steps:
+      - run: ./respond.sh
