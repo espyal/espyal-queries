@@ -21,8 +21,8 @@ espyal scan ./some-repo --queries ./espyal-queries --format sarif   # SARIF 2.1.
 espyal rules list --queries ./espyal-queries
 ```
 
-`ESPYAL_QUERIES=/path/to/espyal-queries` works in place of `--queries`, and so does installing this package next to
-`espyal` (`npm install espyal espyal-queries`).
+`ESPYAL_QUERIES=/path/to/espyal-queries` works in place of `--queries`. Once both packages are published to npm,
+installing this package next to `espyal` (`npm install espyal espyal-queries`) will work too; neither is published yet.
 
 ## Compatibility
 
@@ -58,7 +58,7 @@ until Espyal is published to npm; run `npm run build` in `../espyal` first).
 
 ```bash
 npm test                          # validate the pack, then run every rule on its test repositories
-npm test -- injection/shell-expression   # one rule
+npm test -- injection/expression-in-run   # one rule
 npm run typecheck                 # type-check every .esq against espyal/query
 npm run lint
 ```
