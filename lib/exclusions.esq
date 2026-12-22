@@ -250,8 +250,10 @@ RETURN j.id AS id`;
 /** For `authorization/mutable-ref-after-approval`: drop a finding whose job (or a job it needs) has no approval but a
  * command word: an `if:` on a comment or issue body (or on `issue.pull_request`) restricts what the text says, not who
  * wrote it, so there is no approval to outlast (the execution itself is `untrusted-checkout/comment-triggered`'s). An
- * approval is an environment, a `labeled` type filter, an `if:` on a label or review state, or a commenter association
- * check on every true branch of the sink's step or job condition. */
+ * approval is an environment, a `labeled` type filter, an `if:` on a label or review state, a commenter association
+ * check on every true branch of the sink's step or job condition, or a script that can fail the run before the sink:
+ * an `exit` (other than `exit 0`) earlier in the job or in a job it needs, which may be a permission check the graph
+ * does not model (kept, so a scripted approval is never mistaken for a bare command word). */
 export const xCommandWordOnly = `${associationCheck(COMMENTER_ASSOCIATION)}
 WITH count(*) AS approved
 MATCH (s:Node {id: $sink}), ${node("j", "Job")} WHERE approved = 0 AND ${inside("s", "j")}
@@ -261,7 +263,9 @@ WITH s, j WHERE NOT (${approvalGates("j")
     .join(" OR ")}
   OR EXISTS { MATCH (j)-[:DEPENDS_ON*0..8]->${node("gj", "Job")}-[:HAS_CONDITION]->${node("g", "Condition")}
               WHERE EXISTS { MATCH ${node("ge", "Expression")}-[:READS]->${node("gp", "ContextProperty")} WHERE ${inside("ge", "g")}
-                             AND (gp.name IN ['github.event.label.name', 'github.event.review.state'] OR gp.name STARTS WITH 'github.event.pull_request.labels') } })
+                             AND (gp.name IN ['github.event.label.name', 'github.event.review.state'] OR gp.name STARTS WITH 'github.event.pull_request.labels') } }
+  OR EXISTS { MATCH (j)-[:DEPENDS_ON*0..8]->${node("xj", "Job")}, (ec:Node {type: 'ShellCommand', name: 'exit'})
+              WHERE ${inside("ec", "xj")} AND (xj.id <> j.id OR ec.startOffset < s.startOffset) AND NOT ec.props CONTAINS '"args":["0"]' })
 RETURN j.id AS id`;
 
 /** For `injection/argument`: the value passed a fail-closed `=~` check against an anchored allowlist whose first
