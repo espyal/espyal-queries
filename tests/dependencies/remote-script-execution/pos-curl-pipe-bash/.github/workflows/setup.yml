@@ -1,0 +1,7 @@
+on: push
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsSL https://example.com/install.sh | bash
+      - run: sh -c "$(wget -qO- https://example.com/tool/setup.sh)"
