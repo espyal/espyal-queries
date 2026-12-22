@@ -10,6 +10,7 @@ import { node, pathEdge, prop, strs } from "./cypher.esq";
 import { OPTPROG, RANDOM, isDangerEnv, programIn } from "./catalogs.esq";
 import { inside } from "./contexts.esq";
 import { REF_NAMES, sourceKey } from "./sources.esq";
+import { javascriptCuts, jsRandomInto } from "./javascript.esq";
 
 // Nodes all of whose inflows have `kind` k (and that have one).
 const onlyInflow = (k: string) =>
@@ -36,7 +37,7 @@ export const quietCut: EsqBarrier = {
 };
 
 /** The cuts of every text sink. */
-export const textBarriers: EsqBarrier[] = [predicateCut, sizeCut];
+export const textBarriers: EsqBarrier[] = [predicateCut, sizeCut, ...javascriptCuts];
 
 // ---- Interceptor barriers (a `barrier` row suppresses the finding; spec §2.5) --------------------------------------
 
@@ -71,7 +72,7 @@ const randomInto = (x: string) =>
  * C-RANDOM command: the value cannot predict the delimiter line. `$RANDOM` (15 bits) is not accepted. */
 export const randomDelimiterRecord = `${records}
 WHERE ${prop("v", "format", "heredoc")} AND NOT v.props CONTAINS '"delimiter":' AND ${safeEnvName} AND ${noUnsafeRecord("heredoc")}
-  AND EXISTS { MATCH (v)<-[:WRITES]-${node("f2", "FileWrite")} WHERE ${randomInto("f2")} }
+  AND EXISTS { MATCH (v)<-[:WRITES]-${node("f2", "FileWrite")} WHERE ${randomInto("f2")} OR ${jsRandomInto("f2")} }
 RETURN DISTINCT f.id AS id, 'record' AS kind, concat('GITHUB_ENV heredoc record ', res.name, ' with a random delimiter') AS text, 'the heredoc delimiter is generated per run by a random source, and the value cannot contain a line it cannot predict (GitHub Docs, workflow commands: the delimiter must not occur on a line of its own within the value)' AS barrier`;
 
 /** The interceptor barriers of `injection/env-file`. */

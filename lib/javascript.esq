@@ -1,0 +1,395 @@
+// JavaScript-action selectors (Phase 9 T2b): GitHub API responses as untrusted sources, numeric and benign-field cuts,
+// a strong random delimiter, JavaScript log sinks, and the argument vectors of child processes. JavaScript facts only
+// (the engine's javascript layer: CALLS to ExternalReference APIs, AST SON children, FLOWS_TO); shared rules reach
+// them through one-line hooks.
+import type { EsqBarrier, EsqSelector } from "espyal/query";
+import { node, prop, str, strs } from "./cypher.esq";
+import { OPTPROG } from "./catalogs.esq";
+import { COMMAND_OUTPUT, sourceKey, unprivilegedOnlyGate } from "./sources.esq";
+import { inside } from "./contexts.esq";
+import { destClauses } from "./checkout.esq";
+import { UNTRUSTED_DOWNLOAD } from "./resources.esq";
+
+// `x` is a JavaScript ExternalReference (the target of a modelled or external call).
+const jsExternal = (x: string) => `${x}.type = 'ExternalReference' AND ${x}.language = 'javascript'`;
+// A CALLS edge `k` that the engine is sure of (a global a direct eval may shadow is `possible`).
+const definite = (k: string) => `NOT ${prop(k, "certainty", "possible")}`;
+
+// ---- Strong random values (B-RANDOM-DELIM) -------------------------------------------------------------------------
+
+/** C-JSRANDOM: Node.js and Web Crypto calls whose result is unpredictable per run: `crypto.randomUUID()` (122 random
+ * bits, RFC 4122 v4), `crypto.randomBytes(n)`, `crypto.getRandomValues()` (Node.js crypto docs,
+ * https://nodejs.org/docs/latest-v24.x/api/crypto.html#cryptorandomuuidoptions, #cryptorandombytessize-callback,
+ * #cryptogetrandomvaluestypedarray), from `crypto`/`node:crypto` or the global `crypto`. Not `Math.random()` (not a
+ * CSPRNG; V8 xorshift128+ state is recoverable from outputs), dates or run ids. */
+const JS_RANDOM = "^(node:)?crypto\\.(webcrypto\\.)?(randomUUID|randomBytes|getRandomValues)$";
+
+/** The result of a C-JSRANDOM call flows into node `x` (a Cypher variable) within 10 hops: the JavaScript form of
+ * barriers.esq `randomInto`, for B-RANDOM-DELIM. */
+export const jsRandomInto = (x: string): string =>
+    `EXISTS { MATCH (rc:Node)-[rk:CALLS]->(rx:Node), (rc)-[:FLOWS_TO*1..10]->(${x}) WHERE ${jsExternal("rx")} AND regexp_matches(rx.name, ${str(JS_RANDOM)}) AND ${definite("rk")} }`;
+
+// ---- Numeric transforms (B-NUMERIC) --------------------------------------------------------------------------------
+
+/** Global functions whose result is a number (or BigInt), whatever the argument: ECMA-262 2025 §21.1.1.1 Number,
+ * §19.2.4 parseFloat, §19.2.5 parseInt, §21.1.2.12-13 Number.parseFloat/parseInt, §21.2.1.1 BigInt, §21.3 Math. */
+const NUMERIC_GLOBALS = ["Number", "parseInt", "parseFloat", "Number.parseInt", "Number.parseFloat", "BigInt"];
+/** Operators whose result is a number, BigInt or a fixed word: unary `+ - ~` (§13.5.4-6), `typeof` (§13.5.3: a type
+ * name), `void` (undefined), and the arithmetic and bitwise binary operators except `+`, which concatenates strings
+ * (§13.6-13.12). */
+const NUMERIC_UNARY = "\\+|-|~|typeof|void";
+const NUMERIC_BINARY = "-|\\*|/|%|\\*\\*|\\||&|\\^|<<|>>|>>>";
+
+/** B-NUMERIC (cut): a JavaScript value computed by a numeric conversion or operator. Its text is digits with at most a
+ * sign, `.`, `e`, `NaN` or `Infinity`: no newline, quote, shell or JavaScript metacharacter, and no letter that could
+ * spell a named option (`-1` stays possible, a count). Only the unshadowed globals (a definite CALLS edge). */
+export const numericCut: EsqBarrier = {
+    cypher: [
+        `MATCH (c:Node)-[k:CALLS]->(x:Node) WHERE ${jsExternal("x")} AND ${prop("x", "of", "global")} AND (x.name IN ${strs(NUMERIC_GLOBALS)} OR x.name STARTS WITH 'Math.') AND ${definite("k")} RETURN c.id AS id`,
+        `MATCH ${node("n", "UnaryExpression")} WHERE n.language = 'javascript' AND regexp_matches(n.props, ${str(`"operator":"(${NUMERIC_UNARY})"`)}) RETURN n.id AS id`,
+        `MATCH ${node("n", "BinaryExpression")} WHERE n.language = 'javascript' AND regexp_matches(n.props, ${str(`"operator":"(${NUMERIC_BINARY})"`)}) RETURN n.id AS id`,
+    ],
+    reason: "the value is a number computed by Number(), parseInt(), Math.* or an arithmetic operator: its text is digits, a sign, '.', 'e', NaN or Infinity, never a newline, quote or code (ECMA-262 2025 §7.1.4 ToNumber, §6.1.6.1.20 Number::toString)",
+};
+
+// ---- GitHub API responses (S-API-JS) -------------------------------------------------------------------------------
+
+/** C-API-TEXT: GitHub REST endpoints (octokit method names, @octokit/plugin-rest-endpoint-methods; the routes of the
+ * GitHub REST API reference, https://docs.github.com/en/rest, API version 2022-11-28) whose response carries text an
+ * outside contributor writes: pull request title, body and head branch (`pulls`: "Get a pull request", "List pull
+ * requests"), changed file names and patches ("List pull requests files"), commit messages and author names ("List
+ * commits on a pull request", `repos` "Get a commit", "Compare two commits", `git` "Get a commit object"), review and
+ * comment bodies (`pulls` reviews and review comments, `issues` comments, `repos` commit comments, anyone who can
+ * comment), issue titles and bodies (`issues` "Get an issue", "List repository issues", timeline events), file
+ * content at a ref ("Get repository content"), workflow run head branches, display titles and artifact names of fork
+ * runs (`actions` "Get a workflow run", "List workflow run artifacts"), and search results (`search` "Search issues
+ * and pull requests", "Search commits"). */
+export const API_TEXT: Record<string, string[]> = {
+    pulls: [
+        "get",
+        "list",
+        "listFiles",
+        "listCommits",
+        "listReviews",
+        "getReview",
+        "listReviewComments",
+        "getReviewComment",
+        "listCommentsForReview",
+        "listReviewCommentsForRepo",
+    ],
+    issues: [
+        "get",
+        "list",
+        "listForRepo",
+        "listForOrg",
+        "listForAuthenticatedUser",
+        "listComments",
+        "listCommentsForRepo",
+        "getComment",
+        "listEventsForTimeline",
+    ],
+    repos: [
+        "getCommit",
+        "listCommits",
+        "compareCommits",
+        "compareCommitsWithBasehead",
+        "listPullRequestsAssociatedWithCommit",
+        "getContent",
+        "listCommentsForCommit",
+        "listCommitCommentsForRepo",
+        "getCommitComment",
+    ],
+    git: ["getCommit"],
+    actions: [
+        "getWorkflowRun",
+        "listWorkflowRuns",
+        "listWorkflowRunsForRepo",
+        "listWorkflowRunArtifacts",
+        "listArtifactsForRepo",
+    ],
+    search: ["issuesAndPullRequests", "commits"],
+};
+/** C-API-PR: endpoints that name a pull request's head revision (head.sha, head.ref, head.repo; a fork run's
+ * head_sha / head_branch), so a checkout of what they return selects untrusted code (S-SEL, like `gh pr view`). */
+export const API_PR: Record<string, string[]> = {
+    pulls: ["get", "list"],
+    repos: ["listPullRequestsAssociatedWithCommit"],
+    actions: ["getWorkflowRun", "listWorkflowRuns", "listWorkflowRunsForRepo"],
+};
+/** REST routes (`octokit.request('GET /repos/{owner}/{repo}/pulls/{pull_number}')`, `fetch` URLs) of the same
+ * resources, as a regular expression over a literal piece of the route or URL. */
+const ROUTE_TEXT =
+    "/(pulls|issues|commits|compare|contents|comments)(/|\\?|$)|/search/(issues|commits)|/actions/(runs|artifacts)";
+const ROUTE_PR = "/pulls(/|\\?|$)|/actions/runs";
+/** GraphQL fields of attacker text (GraphQL API reference: PullRequest.title/body/headRefName, Issue.title/body,
+ * IssueComment.body, Commit.message/messageHeadline/messageBody) and of a pull request head (headRefName,
+ * headRefOid), over a literal piece of the query. */
+const GRAPHQL_TEXT = "\\b(title|body|bodyText|bodyHTML|headRefName|message|messageHeadline|messageBody)\\b";
+const GRAPHQL_PR = "\\b(headRefName|headRefOid|headRepository)\\b";
+/** A literal piece of a URL that names the GitHub REST API (the host, or its `/repos/` and `/search/` paths, which
+ * also follow `GITHUB_API_URL`). */
+const API_HOST = "api\\.github\\.com|/repos/|/search/";
+
+// The octokit ExternalReference names of `table` (github-script v5+ `github.rest.<ns>.<m>`, the v4 / JavaScript
+// action client without `rest`), as a regular expression.
+const octokitRe = (table: Record<string, string[]>) =>
+    `^octokit\\.(rest\\.)?(${Object.entries(table)
+        .map(([ns, ms]) => `${ns}\\.(${ms.join("|")})`)
+        .join("|")})$`;
+// `c` a call of the octokit client (github-script's `github`, `getOctokit()`, `new Octokit()`) member `member`.
+const octokitCall = (member: string) =>
+    `MATCH (c:Node)-[k:CALLS]->(x:Node) WHERE ${jsExternal("x")} AND ${prop("x", "of", "wrapper")} AND ${prop("x", "name", "octokit")} AND ${member} AND ${definite("k")}`;
+// The literal pieces (StringLiteral, TemplateElement) of argument 0 of call `c`, also of the value an identifier
+// argument was given (up to 3 flow hops back), as `ps`.
+const argPieces = `MATCH (c)-[a:SON]->(u:Node) WHERE a.key = 'arguments' AND a.idx = 0
+MATCH (t:Node)-[:FLOWS_TO*0..3]->(u) WHERE t.type IN ['StringLiteral', 'TemplateLiteral', 'BinaryExpression']
+MATCH (t)-[:SON*0..3]->(p:Node) WHERE p.type IN ['StringLiteral', 'TemplateElement']
+WITH c, collect(DISTINCT p.value) AS ps`;
+const anyPiece = (re: string) => `any(v IN ps WHERE regexp_matches(v, ${str(re)}))`;
+
+/** The response sources of `table`: octokit endpoint calls (also through `paginate(endpoint, …)`, which the engine
+ * links to the endpoint), `request`/`paginate` of a route, `graphql` queries naming the fields, and `fetch` of a
+ * GitHub REST URL. The call's result has no inflow (the engine's unknown-effect boundary), so the call node is the
+ * source; benign members of it are cut (apiBenignFields). */
+const responses = (table: Record<string, string[]>, route: string, graphql: string, kind: string): EsqSelector => ({
+    cypher: [
+        `${octokitCall(`regexp_matches(x.name, ${str(octokitRe(table))})`)} RETURN DISTINCT c.id AS id, concat(${str(`${kind} `)}, x.name) AS kind`,
+        `${octokitCall(`x.name IN ['octokit.request', 'octokit.paginate', 'octokit.paginate.iterator']`)} WITH DISTINCT c ${argPieces} WHERE ${anyPiece(route)} RETURN c.id AS id, ${str(`${kind} route`)} AS kind`,
+        `${octokitCall("x.name = 'octokit.graphql'")} WITH DISTINCT c ${argPieces} WHERE ${anyPiece(graphql)} RETURN c.id AS id, ${str(`${kind} graphql`)} AS kind`,
+        `MATCH (c:Node)-[k:CALLS]->(x:Node) WHERE ${jsExternal("x")} AND ${prop("x", "of", "global")} AND x.name = 'fetch' AND ${definite("k")} WITH DISTINCT c ${argPieces} WHERE ${anyPiece(route)} AND ${anyPiece(API_HOST)} RETURN c.id AS id, ${str(`${kind} fetch`)} AS kind`,
+    ],
+});
+
+/** S-API-JS: the response of a GitHub API request whose resource carries attacker-written text (C-API-TEXT), in
+ * github-script bodies and JavaScript actions: as `gh` output (S-CMD), the data is looked up at run time, whatever
+ * event started the run. */
+export const apiResponses: EsqSelector = responses(API_TEXT, ROUTE_TEXT, GRAPHQL_TEXT, "API response");
+
+/** S-SEL (API form): the response of a request that names a pull request's head (C-API-PR), for the untrusted
+ * checkout rules, as `gh pr view` output. Its `base` members are cut (prBaseCut). */
+export const prLookupResponses: EsqSelector = responses(API_PR, ROUTE_PR, GRAPHQL_PR, "pull request lookup");
+
+/** Members of a REST response that cannot carry attacker text, by name: integers, booleans, timestamps, enums, commit
+ * SHAs and logins (GitHub REST API OpenAPI description, github/rest-api-description `api.github.com` 2022-11-28:
+ * `id`, `number`, `additions` … `type: integer`; `locked`, `draft`, `merged` … `boolean`; `*_at` `format:
+ * date-time`; `state`, `status`, `author_association`, `type` enums; `sha`, `merge_commit_sha`, `node_id` hex or
+ * base64 ids; `login` "Username considerations": alphanumerics and single hyphens, not first) and the `fetch`
+ * Response's `ok` and `status` (Fetch Standard). `length` is a count. Not `commits` / `comments` / `files`: counts on
+ * a pull request, but arrays of commits and comments in compare and timeline responses. */
+export const BENIGN_FIELDS = [
+    "id",
+    "node_id",
+    "number",
+    "sha",
+    "merge_commit_sha",
+    "state",
+    "status",
+    "ok",
+    "type",
+    "locked",
+    "draft",
+    "merged",
+    "mergeable",
+    "rebaseable",
+    "author_association",
+    "created_at",
+    "updated_at",
+    "closed_at",
+    "merged_at",
+    "submitted_at",
+    "pushed_at",
+    "additions",
+    "deletions",
+    "changes",
+    "changed_files",
+    "review_comments",
+    "total_count",
+    "run_number",
+    "run_attempt",
+    "size",
+    "login",
+    "length",
+];
+
+// Members `names` read from a response in `$responses`: a member read (a `member` edge into a MemberExpression `.name`
+// / `['name']`, or into a destructured binding `{ name }`) of a value the response reaches through copies, member reads
+// and transforms (`res.json()`) within 10 hops. A field the engine tracks through an object literal (`{ number: x
+// }.number`, a `value` edge) is the stored value, not a member of the response, and is not matched.
+const reached = `MATCH (c:Node) WHERE c.id IN $responses
+MATCH (c)-[:FLOWS_TO* SHORTEST 1..9 (r, n | WHERE regexp_matches(r.props, '"kind":"(value|member|transform)"'))]->(o:Node)
+WITH DISTINCT o MATCH (o)-[r2:FLOWS_TO]->(m:Node) WHERE ${prop("r2", "kind", "member")}`;
+const memberOfResponse = (names: string[]) => [
+    `${reached} AND m.type = 'MemberExpression'
+MATCH (m)-[sp:SON]->(pn:Node) WHERE sp.key = 'property' AND ((NOT m.props CONTAINS '"computed":true' AND pn.name IN ${strs(names)}) OR (pn.type = 'StringLiteral' AND pn.value IN ${strs(names)}))
+RETURN DISTINCT m.id AS id`,
+    `${reached} AND m.type = 'Identifier'
+MATCH (h:Node)-[sv:SON]->(m), (h)-[sk:SON]->(kn:Node) WHERE h.type = 'ObjectProperty' AND sv.key = 'value' AND sk.key = 'key' AND NOT h.props CONTAINS '"computed":true' AND kn.name IN ${strs(names)}
+RETURN DISTINCT m.id AS id`,
+];
+
+/** B-API-FIELD (cut): a member of an API response (S-API-JS) that cannot carry attacker text (BENIGN_FIELDS): a
+ * response is untrusted through its text members, not as a whole. */
+export const apiBenignFields: EsqBarrier = {
+    cypher: memberOfResponse(BENIGN_FIELDS),
+    uses: { responses: apiResponses },
+    reason: "the value is a member of a GitHub API response that is a number, boolean, timestamp, enum, commit SHA or login, never attacker-written text (GitHub REST API OpenAPI description, github/rest-api-description, API version 2022-11-28)",
+};
+
+/** B-PR-BASE (cut, untrusted checkout rules): the `base` member of a pull request lookup names the base repository's
+ * branch and commit, which the pull request author does not control (REST "Get a pull request": `base.ref`,
+ * `base.sha`). */
+export const prBaseCut: EsqBarrier = {
+    cypher: memberOfResponse(["base"]),
+    uses: { responses: prLookupResponses },
+    reason: "the value is the pull request's base (the target repository's branch and commit), not the head the author controls (GitHub REST API, Get a pull request: base)",
+};
+
+/** The JavaScript cuts of every text sink: B-NUMERIC and B-API-FIELD. */
+export const javascriptCuts: EsqBarrier[] = [numericCut, apiBenignFields];
+
+/** X-UU-ONLY for S-API-JS sources (default rule set): as for `gh` output, drop a finding whose deciding workflows
+ * run only on fork pull request events (sources.esq `unprivilegedOnlyGate`, with the response keyed as command
+ * output). */
+export const xApiUnprivilegedOnly = (() => {
+    const key = `CASE WHEN src.type IN ['CallExpression', 'OptionalCallExpression'] AND src.language = 'javascript' THEN '${COMMAND_OUTPUT}' ELSE '' END`;
+    const q = unprivilegedOnlyGate.replace(sourceKey, key);
+    if (q === unprivilegedOnlyGate) throw new Error("javascript.esq: unprivilegedOnlyGate no longer keys by sourceKey");
+    return q;
+})();
+
+// ---- Logging (K-STDOUT, JavaScript) --------------------------------------------------------------------------------
+
+// A value `x` a JavaScript call prints to the process's stream `which`, which no analysed invoker consumes (the job
+// log); anchored at the printing call.
+const printed = (which: string) =>
+    `MATCH (x:Node)-[r:FLOWS_TO]->${node("s", "StandardStream")} WHERE s.language = 'javascript' AND s.name = '${which}' AND ${prop("r", "via", "STDOUT")} AND NOT EXISTS { MATCH (s)-[:FLOWS_TO]->(:Node) } WITH x MATCH (kc:Node)-[a:SON]->(x) WHERE a.key = 'arguments' RETURN x.id AS id, kc.id AS anchor, '${which}' AS kind`;
+
+/** K-STDOUT (stderr, JavaScript): a value printed to standard error (`console.error`, `console.warn`,
+ * `process.stderr.write`). The runner reads workflow commands from both streams: each gets an OutputManager over
+ * the same ActionCommandManager, and OnDataReceived processes any line with `::` (actions/runner
+ * src/Runner.Worker/Handlers/NodeScriptActionHandler.cs, OutputManager.cs; read 2026-12-22). */
+export const javascriptStderrLog: EsqSelector = { cypher: printed("stderr") };
+
+/** K-STDOUT (JavaScript, both streams): a value a JavaScript call prints to the job log (console, process streams,
+ * core.info/debug/notice/warning/error), for `secrets/secret-in-log`. */
+export const javascriptLog = { cypher: [printed("stdout"), printed("stderr")] } satisfies EsqSelector;
+
+// ---- Argument vectors (K-ARGV-JS) ----------------------------------------------------------------------------------
+
+/** C-OPTPROG for JavaScript argument vectors: catalogs.esq OPTPROG, plus pip (pip docs, "pip install": `-r`,
+ * `--index-url`, `--extra-index-url` and `-e` make it fetch and build code from a place the value names; optparse
+ * honours `--`, https://pip.pypa.io/en/stable/cli/pip_install/). */
+export const JS_OPTPROG: { name: string; dashdash: boolean }[] = [
+    ...OPTPROG,
+    { name: "pip", dashdash: true },
+    { name: "pip3", dashdash: true },
+];
+
+/** Child-process APIs that run a program with an argument vector and no shell: Node.js child_process execFile /
+ * execFileSync / spawn / spawnSync (https://nodejs.org/docs/latest-v24.x/api/child_process.html), @actions/exec exec /
+ * getExecOutput (actions/toolkit packages/exec: commandLine, args). Over the ChildProcess `api` prop. */
+const ARGV_API =
+    '"api":"((node:)?child_process\\.(execFile|execFileSync|spawn|spawnSync)|@actions/exec\\.(exec|getExecOutput))"';
+// The program the call runs, from its literal first argument (the first word of @actions/exec's command line, its
+// last path part), as `prog`; `kc` the call, `cp` its ChildProcess.
+const argvCall = `MATCH (cp:Node)-[:DERIVED_FROM]->(kc:Node) WHERE cp.type = 'ChildProcess' AND regexp_matches(cp.props, ${str(ARGV_API)})
+MATCH (kc)-[a0:SON]->(p0:Node) WHERE a0.key = 'arguments' AND a0.idx = 0 AND p0.type = 'StringLiteral'
+WITH kc, regexp_replace(split_part(p0.value, ' ', 1), '^.*/', '') AS prog WHERE prog IN ${strs(JS_OPTPROG.map((p) => p.name))}`;
+// `arr`: the argument array of call `kc` (argument 1), written in place or bound to a variable first.
+const argvArrays = [
+    `MATCH (kc)-[a1:SON]->(arr:Node) WHERE a1.key = 'arguments' AND a1.idx = 1 AND arr.type = 'ArrayExpression'`,
+    `MATCH (kc)-[a1:SON]->(u:Node) WHERE a1.key = 'arguments' AND a1.idx = 1 MATCH (arr:Node)-[:FLOWS_TO*1..3]->(u) WHERE arr.type = 'ArrayExpression'`,
+];
+
+/** K-ARGV-JS: an element of the argument vector a JavaScript child process gives a C-OPTPROG program (not a literal):
+ * a value that starts with `-` there is parsed as an option (POSIX.1-2017 XBD 12.2), and no shell is involved, so the
+ * option is the only lever. The call is the anchor; row kind: the program. */
+export const javascriptArgv: EsqSelector = {
+    cypher: argvArrays.map(
+        (arr) =>
+            `${argvCall} ${arr} MATCH (arr)-[se:SON]->(e:Node) WHERE se.key = 'elements' AND NOT e.type IN ['StringLiteral', 'NumericLiteral', 'SpreadElement'] RETURN DISTINCT e.id AS id, kc.id AS anchor, prog AS kind`
+    ),
+};
+
+// The sink element `e` (`$sink`) in its array `arr` and call `kc` running `prog`.
+const argvSink = (arr: string) =>
+    `MATCH (e:Node {id: $sink}) WITH e ${argvCall} ${arr} MATCH (arr)-[se:SON]->(e) WHERE se.key = 'elements'`;
+
+/** B-DASHDASH-JS (interceptor barrier): a literal `--` element earlier in the same argument vector, for a program that
+ * honours it (POSIX.1-2017 XBD 12.2, Utility Syntax Guideline 10). */
+export const jsDashDash = argvArrays.map(
+    (arr) => `${argvSink(arr)} AND prog IN ${strs(JS_OPTPROG.filter((p) => p.dashdash).map((p) => p.name))}
+MATCH (arr)-[sd:SON]->(d:Node) WHERE sd.key = 'elements' AND sd.idx < se.idx AND d.type = 'StringLiteral' AND d.value = '--'
+RETURN DISTINCT d.id AS id, 'dashdash' AS kind, concat(prog, ' -- ends option parsing before this argument') AS text, 'a literal -- earlier in the argument vector ends option parsing, so the value cannot become an option (POSIX.1-2017 XBD 12.2, Utility Syntax Guideline 10; the program honours --)' AS barrier`
+);
+
+/** C-VALUEOPT: options that take the next argument as their value whatever it starts with, and do nothing with it but
+ * use it as text: gh `--body`/`-b`, `--title`/`-t` (GitHub CLI manual, gh pr|issue comment|create|edit; pflag gives a
+ * non-boolean flag the next argument), git `-m`/`--message` (git-commit(1), git-tag(1)). Not options whose value is
+ * dangerous (git `-c`, `--upload-pack`; C-OPTPROG `options`). */
+const VALUE_OPTIONS: Record<string, string[]> = { gh: ["--body", "-b", "--title", "-t"], git: ["-m", "--message"] };
+
+/** B-OPTVALUE-JS (interceptor barrier): the element directly follows a C-VALUEOPT option of the program, so the
+ * program reads it as that option's value, not as an option. */
+export const jsOptionValue = argvArrays.map(
+    (arr) => `${argvSink(arr)}
+MATCH (arr)-[so:SON]->(o:Node) WHERE so.key = 'elements' AND so.idx = se.idx - 1 AND o.type = 'StringLiteral'
+  AND (${Object.entries(VALUE_OPTIONS)
+      .map(([p, os]) => `(prog = ${str(p)} AND o.value IN ${strs(os)})`)
+      .join(" OR ")})
+RETURN DISTINCT o.id AS id, 'option-value' AS kind, concat('the value of ', prog, ' ', o.value) AS text, 'the program takes the argument after this option as the value of that option, whatever it starts with, so it cannot become an option of its own (GitHub CLI manual: --body, --title; git-commit(1): -m)' AS barrier`
+);
+
+/** B-LITPREFIX-JS (interceptor barrier): the element is a template literal or `+` concatenation that starts with
+ * literal text that is not an option (no leading `-`), or is an option with its own `=` (`--file=${x}`): the
+ * untrusted part cannot supply the leading `-` of an option. */
+export const jsLiteralPrefix = `MATCH (e:Node {id: $sink})-[s0:SON]->(first:Node)
+WHERE ((e.type = 'TemplateLiteral' AND s0.key = 'quasis' AND s0.idx = 0 AND first.value <> '')
+    OR (e.type = 'BinaryExpression' AND ${prop("e", "operator", "+")} AND s0.key = 'left' AND first.type = 'StringLiteral' AND first.value <> ''))
+  AND (NOT first.value STARTS WITH '-' OR first.value CONTAINS '=')
+RETURN DISTINCT first.id AS id, 'prefix' AS kind, 'the argument starts with literal text' AS text, 'the untrusted value is not the first part of its argument and the literal start is not an option name, so it cannot supply the leading - of an option (POSIX.1-2017 XBD 12.2, Utility Syntax Guidelines 3 and 5)' AS barrier`;
+
+/** A regular expression source (a RegExpLiteral's pattern) that matches only text whose first character is not `-`:
+ * `^` and then a letter, digit or `_`, `\d`, `\w`, or a character class of those and ranges between them. */
+const NO_DASH_START = "^\\^([A-Za-z0-9_]|\\\\[dw]|\\[(\\\\[dw]|[A-Za-z0-9_]-[A-Za-z0-9_]|[A-Za-z0-9_])+\\])";
+
+/** B-ALLOWLIST-JS (interceptor barrier): before the call, in the same block, `if (!/^…/.test(v)) { …; exit }` checks
+ * the `const` variable `v` whose value the path carries against a pattern anchored at the start that cannot match a
+ * leading `-`, and leaves (throw, return, `process.exit`) when it does not match: no value starting with `-` gets
+ * past it. Not with the `m` flag (`^` then matches after any newline, ECMA-262 §22.2.2.6). */
+export const jsAllowlist = `MATCH (e:Node {id: $sink})
+MATCH (b:Node)-[:REFERS_TO]->(v:Node) WHERE b.id IN $path AND b.type = 'Identifier' AND v.type = 'Variable' AND ${prop("v", "kind", "const")}
+MATCH (ti:Node)-[:REFERS_TO]->(v), (tc:Node)-[ta:SON]->(ti) WHERE ti.type = 'Identifier' AND tc.type = 'CallExpression' AND ta.key = 'arguments' AND ta.idx = 0
+MATCH (tc)-[tk:SON]->(me:Node)-[mo:SON]->(re:Node), (me)-[mp:SON]->(pt:Node) WHERE tk.key = 'callee' AND me.type = 'MemberExpression' AND mo.key = 'object' AND re.type = 'RegExpLiteral' AND mp.key = 'property' AND pt.name = 'test'
+  AND regexp_matches(re.value, ${str(NO_DASH_START)}) AND NOT regexp_matches(re.props, '"flags":"[a-z]*m')
+MATCH (un:Node)-[ua:SON]->(tc), (ifs:Node)-[it:SON]->(un), (blk:Node)-[ib:SON]->(ifs)
+WHERE un.type = 'UnaryExpression' AND ${prop("un", "operator", "!")} AND ua.key = 'argument' AND ifs.type = 'IfStatement' AND it.key = 'test' AND ib.key = 'body'
+  AND blk.file = e.file AND ifs.endOffset <= e.startOffset AND blk.startOffset <= e.startOffset AND e.endOffset <= blk.endOffset
+MATCH (ifs)-[ic:SON]->(cq:Node) WHERE ic.key = 'consequent'
+  AND (cq.type IN ['ThrowStatement', 'ReturnStatement'] OR EXISTS { MATCH (cq)-[cb:SON]->(x:Node) WHERE cb.key = 'body' AND (x.type IN ['ThrowStatement', 'ReturnStatement'] OR EXISTS { MATCH (x)-[:SON]->(:Node)-[xk:CALLS]->(xe:Node) WHERE xe.type = 'ExternalReference' AND xe.name = 'process.exit' }) })
+RETURN DISTINCT ifs.id AS id, 'allowlist' AS kind, concat('checked against /', re.value, '/ before this call') AS text, 'the value must match a pattern anchored at its start whose first character cannot be -, and the code leaves when it does not, so the argument cannot become an option (ECMA-262 §22.2: ^ matches only at the input start without the m flag)' AS barrier`;
+
+// ---- Module loads (K-JS-LOAD) --------------------------------------------------------------------------------------
+
+/** K-JS-LOAD: a `require()` / `import()` whose specifier is computed: the value that reaches the module it selects
+ * (the engine's UnresolvedReference, `selector` inflow) decides which file Node.js loads and runs (Node.js modules,
+ * "All together": require(X) resolves and evaluates the file X names). Anchor: the call. */
+export const javascriptModuleLoad: EsqSelector = {
+    cypher: `MATCH (u:Node)-[r:FLOWS_TO]->(k:Node) WHERE u.type = 'UnresolvedReference' AND u.language = 'javascript' AND ${prop("u", "kind", "module")} AND ${prop("r", "via", "IMPORT")} AND EXISTS { MATCH (:Node)-[sr:FLOWS_TO]->(u) WHERE ${prop("sr", "channel", "specifier")} } RETURN DISTINCT u.id AS id, k.id AS anchor, 'module load' AS kind`,
+};
+
+/** K-EXEC-WS (JavaScript form) fed by S-ART, for `artifacts/untrusted-artifact-to-code` (zero-hop source and sink, as
+ * resources.esq `untrustedArtifactExecs`): a `require()` / `import()` in the script of a later github-script step of
+ * the downloading job that loads a repository file under the download's destination, which the artifact may have
+ * replaced (actions/download-artifact extracts over the destination). Anchor: the call. Needs `$flagged`. */
+export const untrustedArtifactRequires: EsqSelector = {
+    cypher: destClauses("ds", "ds, j").map(
+        (
+            d
+        ) => `${UNTRUSTED_DOWNLOAD} WITH DISTINCT ds MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(ds) WITH DISTINCT ds, j ${d}
+MATCH (j)-[:HAS_STEP]->(st:Node {type: 'Step'})-[ex:EXECUTES]->(:Node {type: 'Module'})
+WHERE ex.key = 'script' AND st.startOffset > ds.endOffset
+MATCH (rc:Node)-[:IMPORTS]->(im:Node {type: 'Module'}) WHERE ${inside("rc", "st")} AND (dest = '.' OR im.name STARTS WITH concat(dest, '/'))
+RETURN DISTINCT rc.id AS id, 'loads downloaded files' AS kind`
+    ),
+};
