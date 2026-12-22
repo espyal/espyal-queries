@@ -3,7 +3,7 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, codeSinks, outputFed } from "../../lib/sinks.esq";
 import { textBarriers } from "../../lib/barriers.esq";
 import { guards } from "../../lib/interceptors.esq";
-import { xEventGate, xNoOutputHop, xNotCodeArgument, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+import { xEventGate, xNoOutputHop, xNotCodeArgument, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/output-to-code",
@@ -34,7 +34,7 @@ export default {
     sinks: codeSinks.map(outputFed),
     barriers: textBarriers,
     interceptors: guards,
-    exclusions: [xEventGate, xUnprivilegedOnly, xNoOutputHop, xNotCodeArgument],
+    exclusions: [xEventGate, xUnprivilegedOnly, xNoOutputHop, xNotCodeArgument, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [

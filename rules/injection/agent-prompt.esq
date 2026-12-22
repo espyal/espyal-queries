@@ -2,7 +2,7 @@ import type { EsqFlowRule } from "espyal/query";
 import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, agentInputs } from "../../lib/sinks.esq";
 import { guards } from "../../lib/interceptors.esq";
-import { xEventGate, xNoPrivilege } from "../../lib/exclusions.esq";
+import { xEventGate, xNoPrivilege, xBenignMember } from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/agent-prompt",
@@ -25,7 +25,7 @@ export default {
     sources: untrustedInputs,
     sinks: agentInputs,
     interceptors: guards,
-    exclusions: [xEventGate, xNoPrivilege],
+    exclusions: [xEventGate, xNoPrivilege, xBenignMember],
     unknowns: INJECTION_UNKNOWNS.filter((k) => k !== "external-input"),
     accept: "possible",
     limitations: [

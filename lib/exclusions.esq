@@ -1,8 +1,17 @@
 // Shared exclusions (spec §5.0): annotation queries (params $source, $sink, $path) whose any row drops a finding.
-import { node, onPath, pathEdge, prop, strs } from "./cypher.esq";
+import { node, onPath, pathEdge, prop, str, strs } from "./cypher.esq";
 import { OPTPROG } from "./catalogs.esq";
 import { effectivePermission, grantsWrite, inside, onlyUnprivileged, unknownDefault } from "./contexts.esq";
-import { REF_NAMES, eventGate, notUnprivilegedOnly, sourceKey, unprivilegedOnlyGate } from "./sources.esq";
+import {
+    REF_NAMES,
+    SINGLE_LINE,
+    eventGate,
+    fieldPathRe,
+    notUnprivilegedOnly,
+    sourceKey,
+    unprivilegedOnlyGate,
+    wholeRe,
+} from "./sources.esq";
 
 /** X-EVENT-GATE: the deciding workflows have no trigger that supplies the source (sources.esq). */
 export const xEventGate = eventGate;
@@ -27,10 +36,69 @@ export const xOutputHop = `MATCH (p:Node) WHERE p.id IN $path AND ${outHop} RETU
 /** The inverse, for `injection/output-to-code`: drop a finding whose path crosses no output. */
 export const xNoOutputHop = `MATCH (src:Node {id: $source}) WHERE NOT ${onPath(outHop)} RETURN src.id AS id`;
 
+// One token per hop of `$path` (index i: from node i to node i + 1): `m:<name>` for a member read (`m:?` when the name
+// is not a literal: a computed or modelled member), `v` a copy, `s` a store into a container, `t` anything else. A
+// JavaScript member read names its property by the MemberExpression's `property` child (a numeric literal index as
+// `*`) or, destructured, by the key of the ObjectProperty whose value it is.
+const hopKind = (k: string) => `EXISTS { MATCH (a)-[hr:FLOWS_TO]->(b) WHERE ${prop("hr", "kind", k)} }`;
+const hopTokens = `UNWIND range(1, size($path) - 1) AS i
+MATCH (a:Node), (b:Node) WHERE a.id = list_extract($path, i) AND b.id = list_extract($path, i + 1)
+WITH sname, i, b.id AS bid, b.type AS bt, b.props AS bp, CASE WHEN ${hopKind("member")} THEN 'm' WHEN ${hopKind("value")} THEN 'v' WHEN ${hopKind("store")} THEN 's' ELSE 't' END AS hk
+OPTIONAL MATCH (mx:Node)-[sp:SON]->(pn:Node) WHERE mx.id = bid AND bt = 'MemberExpression' AND sp.key = 'property'
+WITH sname, i, bid, bt, hk, CASE WHEN pn IS NULL THEN '?' WHEN NOT bp CONTAINS '"computed":true' THEN pn.name WHEN pn.type = 'NumericLiteral' THEN '*' WHEN pn.type = 'StringLiteral' THEN pn.value ELSE '?' END AS mp
+OPTIONAL MATCH (h:Node)-[sv:SON]->(bv:Node) WHERE bv.id = bid AND bt = 'Identifier' AND h.type = 'ObjectProperty' AND sv.key = 'value' AND NOT h.props CONTAINS '"computed":true'
+WITH sname, i, bt, hk, mp, h.id AS hid
+OPTIONAL MATCH (hn:Node)-[sk:SON]->(kn:Node) WHERE hn.id = hid AND sk.key = 'key'
+WITH sname, i, CASE WHEN hk <> 'm' THEN hk WHEN bt = 'MemberExpression' THEN concat('m:', mp) WHEN kn.name IS NOT NULL THEN concat('m:', kn.name) ELSE 'm:?' END AS tok`;
+
+// The member path the hop tokens spell, folded left: member names are appended; copies are skipped; any other hop ends
+// the path (`#`) once it has a member, and is skipped before the first (`JSON.parse` of the event file); a member
+// without a literal name, or a store before the first member, makes it undecidable (`!`).
+const memberPath = `list_reduce(list_concat([''], list_transform(toks, x -> split_part(x, '|', 2))), (acc, t) -> CASE WHEN ends_with(acc, '#') OR ends_with(acc, '!') THEN acc WHEN t = 'm:?' THEN concat(acc, '!') WHEN t STARTS WITH 'm:' THEN concat(acc, '.', substring(t, 3, size(t))) WHEN t = 'v' THEN acc WHEN acc = '' THEN CASE WHEN t = 's' THEN '!' ELSE acc END ELSE concat(acc, '#') END)`;
+
+/** S-PAYLOAD-JS member path (spec §2.1): drop a finding whose source is a whole event object (the JavaScript payload
+ * `context.payload`, the parsed event file, `toJSON(github.event)`) when the member reads that follow it on the path
+ * name a member that is neither an attacker-controlled field (sources.esq FIELDS), nor an object holding one, nor
+ * a part of one: `context.payload.pull_request.number`, `context.issue.number`, `….head.sha`, `….user.login` are
+ * numbers, hashes and restricted names, not text an attacker writes. A whole object read without members, or through
+ * a member with no literal name, is kept. The spec qualifies such a source `possible`; the engine has no source
+ * qualifier, so the finding is dropped or kept whole. */
+export const xBenignMember = `MATCH (src:Node {id: $source})
+WHERE src.type = 'ContextProperty' AND regexp_matches(src.name, ${str(wholeRe)})
+WITH src.name AS sname
+${hopTokens}
+WITH sname, list_sort(collect(concat(lpad(string(i), 5, '0'), '|', tok))) AS toks
+WITH sname, ${memberPath} AS mpath
+WHERE NOT ends_with(mpath, '!') AND NOT regexp_matches(concat(sname, regexp_replace(mpath, '#$', '')), ${str(fieldPathRe)})
+RETURN sname AS id`;
+
 /** X-REFNAME-LINE: the source is a git ref name, which contains no newline and no `:` (git-check-ref-format(1):
  * no ASCII control characters, no colon), so it can neither start a `::command::` line nor a new record. Only for
  * sinks that need one of them (workflow commands, line-format records). */
 export const xRefNameLine = `MATCH (src:Node {id: $source}) WITH src, ${sourceKey} AS k WHERE k IN ${strs(REF_NAMES)} RETURN src.id AS id`;
+
+/** X-MID-LINE (decision Q19, `injection/workflow-command` only): the source cannot contain a newline (sources.esq
+ * SINGLE_LINE) and `echo` prints it after other text on the same line: an earlier argument word (not an option), or
+ * literal text at the start of its own word. The runner reads a workflow command only at the start of a line (GitHub
+ * Docs, workflow commands), so such a value cannot start one. Not when `echo` has `-e` (escapes such as `\n` in the
+ * value become newlines). `printf`, filters and JavaScript printing are kept. */
+export const xMidLine = `MATCH (src:Node {id: $source})
+WITH src, ${sourceKey} AS k
+WHERE k IN ${strs(SINGLE_LINE)}
+MATCH ${node("c", "ShellCommand")}-[:DECLARES]->(s:Node {id: $sink})
+WHERE c.name = 'echo'
+WITH c
+MATCH (c)-[:DERIVED_FROM]->(ce:Node)-[a:SON]->${node("w", "Word")}
+WHERE a.key = 'args' AND w.id IN $path
+WITH c, ce, w, a.idx AS ai
+WHERE NOT EXISTS { MATCH (ce)-[b:SON]->${node("o", "Word")} WHERE b.key = 'args' AND b.idx >= 1 AND b.idx < ai AND EXISTS { MATCH (o)-[:SON]->${node("l", "Lit")} WHERE l.value =~ '-[nEe]*e[nEe]*' } }
+  AND (EXISTS { MATCH (ce)-[b:SON]->${node("d", "Word")} WHERE b.key = 'args' AND b.idx >= 1 AND b.idx < ai
+                AND NOT EXISTS { MATCH (d)-[:SON]->${node("l", "Lit")} WHERE l.value =~ '-[nEe]+' }
+                AND EXISTS { MATCH (d)-[pp:SON]->(x:Node) WHERE pp.key = 'parts' AND x.type IN ['Lit', 'SglQuoted', 'DblQuoted'] } }
+    OR EXISTS { MATCH (w)-[p0:SON]->(first:Node) WHERE p0.key = 'parts' AND p0.idx = 0
+                AND ((first.type IN ['Lit', 'SglQuoted'] AND NOT first.id IN $path)
+                  OR (first.type = 'DblQuoted' AND EXISTS { MATCH (first)-[q0:SON]->(inner:Node) WHERE q0.idx = 0 AND inner.type = 'Lit' AND NOT inner.id IN $path })) })
+RETURN c.id AS id`;
 
 /** For K-JS-CODE sinks (sinks.esq `javascriptCode`): drop a finding whose value does not fill a code argument of the call (an options
  * object, the receiver): any argument of a compiling call, the first (the command line) of a child process. */

@@ -3,7 +3,7 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, runScriptText } from "../../lib/sinks.esq";
 import { textBarriers } from "../../lib/barriers.esq";
 import { guards } from "../../lib/interceptors.esq";
-import { xEventGate, xOutputHop, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+import { xEventGate, xOutputHop, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/expression-in-run",
@@ -34,7 +34,7 @@ export default {
     sinks: runScriptText,
     barriers: textBarriers,
     interceptors: guards,
-    exclusions: [xEventGate, xUnprivilegedOnly, xOutputHop],
+    exclusions: [xEventGate, xUnprivilegedOnly, xOutputHop, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [

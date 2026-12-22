@@ -3,7 +3,7 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, commandArgument } from "../../lib/sinks.esq";
 import { dashDash, literalPrefix, textBarriers } from "../../lib/barriers.esq";
 import { iGuard } from "../../lib/interceptors.esq";
-import { xEventGate, xNotArgumentForm, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+import { xEventGate, xNotArgumentForm, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/argument",
@@ -27,7 +27,7 @@ export default {
     sinks: commandArgument,
     barriers: textBarriers,
     interceptors: [dashDash, literalPrefix, iGuard],
-    exclusions: [xEventGate, xUnprivilegedOnly, xNotArgumentForm],
+    exclusions: [xEventGate, xUnprivilegedOnly, xNotArgumentForm, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [

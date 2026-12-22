@@ -3,7 +3,7 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, javascriptCode } from "../../lib/sinks.esq";
 import { predicateCut } from "../../lib/barriers.esq";
 import { guards } from "../../lib/interceptors.esq";
-import { xEventGate, xNotCodeArgument, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+import { xEventGate, xNotCodeArgument, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/javascript-code",
@@ -26,7 +26,7 @@ export default {
     sinks: javascriptCode,
     barriers: [predicateCut],
     interceptors: guards,
-    exclusions: [xEventGate, xUnprivilegedOnly, xNotCodeArgument],
+    exclusions: [xEventGate, xUnprivilegedOnly, xNotCodeArgument, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [

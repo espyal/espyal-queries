@@ -1,0 +1,12 @@
+on: issues
+permissions:
+  contents: read
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          echo "Triaging $TITLE"
+          echo issue "$TITLE"

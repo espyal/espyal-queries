@@ -1,0 +1,17 @@
+on: pull_request_target
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const { execSync } = require("child_process");
+            execSync(`gh pr edit ${context.payload.pull_request.number} --add-label triage`);
+            execSync(`git fetch origin ${context.payload.pull_request.head.sha}`);
+            const { pull_request } = context.payload;
+            execSync(`echo ${pull_request.user.login}`);
+            execSync(`gh issue view ${context.issue.number}`);

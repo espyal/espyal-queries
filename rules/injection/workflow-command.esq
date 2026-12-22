@@ -1,9 +1,9 @@
 import type { EsqFlowRule } from "espyal/query";
 import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, stdoutLog } from "../../lib/sinks.esq";
-import { stopCommands } from "../../lib/barriers.esq";
+import { quietCut, stopCommands, textBarriers } from "../../lib/barriers.esq";
 import { iGuard } from "../../lib/interceptors.esq";
-import { xEventGate, xRefNameLine, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+import { xBenignMember, xEventGate, xMidLine, xRefNameLine, xUnprivilegedOnly } from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/workflow-command",
@@ -24,12 +24,13 @@ export default {
     },
     sources: untrustedInputs,
     sinks: stdoutLog,
+    barriers: [...textBarriers, quietCut],
     interceptors: [stopCommands, iGuard],
-    exclusions: [xEventGate, xUnprivilegedOnly, xRefNameLine],
+    exclusions: [xEventGate, xUnprivilegedOnly, xRefNameLine, xMidLine, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [
-        "The position of the value in the printed line is not modelled: a value after a fixed prefix forges a command only if it contains a newline, which is not checked.",
+        "A value that cannot contain a newline (titles, ref and branch names) is reported only when it can start the printed line; the position is judged for echo only (printf, filters and JavaScript printing are reported wherever the value lands).",
         "Git ref names (head.ref, head_ref, GITHUB_HEAD_REF, workflow_run.head_branch) are not reported: they contain no newline or colon.",
         "Output of external programs that print their arguments is not followed (external-command).",
     ],

@@ -2,7 +2,7 @@ import type { EsqFlowRule } from "espyal/query";
 import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, sourcedFile } from "../../lib/sinks.esq";
 import { guards } from "../../lib/interceptors.esq";
-import { xEventGate, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+import { xEventGate, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/file-to-code",
@@ -24,7 +24,7 @@ export default {
     sources: untrustedInputs,
     sinks: sourcedFile,
     interceptors: guards,
-    exclusions: [xEventGate, xUnprivilegedOnly],
+    exclusions: [xEventGate, xUnprivilegedOnly, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [
