@@ -1,0 +1,7 @@
+on: pull_request_target
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.user.login == 'example-bot'
+    steps:
+      - run: echo hello

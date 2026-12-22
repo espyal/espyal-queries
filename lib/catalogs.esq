@@ -42,10 +42,11 @@ export const isFirstParty = (x: string): string => `lower(split_part(${x}, '/', 
 
 /** C-HOSTED: GitHub-hosted runner labels, a snapshot of [GH-HOSTED] read 2026-12-21
  * (https://docs.github.com/en/actions/reference/runners/github-hosted-runners and
- * https://docs.github.com/en/actions/reference/runners/larger-runners, macOS large/xlarge), plus the spec's recently
- * listed `macos-14`/`macos-13`, as one whole-label regular expression. */
+ * https://docs.github.com/en/actions/reference/runners/larger-runners, macOS large/xlarge), plus retired GitHub-hosted
+ * labels (`macos-14`/`13`/`12`/`11`, `ubuntu-20.04`/`18.04`, `windows-2019`; GitHub changelog retirements): a job naming
+ * one is an outdated hosted job, not evidence of a self-hosted runner. One whole-label regular expression. */
 export const HOSTED_LABEL =
-    "(ubuntu-slim|ubuntu-(latest|26\\.04|24\\.04|22\\.04)(-arm)?|windows-(latest|2025|2025-vs2026|2022)|windows-11(-vs2026)?-arm|macos-(latest|26|15|14|13)(-large|-xlarge|-intel)?|xcode-27(-xlarge)?)";
+    "(ubuntu-slim|ubuntu-(latest|26\\.04|24\\.04|22\\.04|20\\.04|18\\.04)(-arm)?|windows-(latest|2025|2025-vs2026|2022|2019)|windows-11(-vs2026)?-arm|macos-(latest|26|15|14|13|12|11)(-large|-xlarge|-intel)?|xcode-27(-xlarge)?)";
 
 // ---- Identities ----------------------------------------------------------------------------------------------------
 

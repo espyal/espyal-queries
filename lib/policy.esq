@@ -2,7 +2,7 @@
 // reads, and the action references a workflow resolves. Permissions, trigger classes and spans come from
 // contexts.esq and sources.esq; catalogs (pins, owners, labels, identities) from catalogs.esq.
 import { str, strs } from "./cypher.esq";
-import { inside, unknownDefault, effectivePermission, grantsWrite } from "./contexts.esq";
+import { inside, unknownDefault, grantsWrite } from "./contexts.esq";
 import { isDigestImage, isFirstParty, isFullSha } from "./catalogs.esq";
 
 export { inside, unknownDefault };
@@ -22,8 +22,10 @@ export const nonTokenSecret = (k: string): string =>
 export const usesSecret = (el: string): string =>
     `(EXISTS { MATCH (se:Node {type: 'Expression'})-[:READS]->(sk:Node) WHERE ${inside("se", el)} AND ${nonTokenSecret("sk")} } OR EXISTS { MATCH (sv:Node {type: 'EnvVar'})-[:SCOPES]->(sx:Node), (sv)-[:HAS_EXPRESSION]->(:Node)-[:READS]->(sk:Node) WHERE ${inside("sx", el)} AND ${nonTokenSecret("sk")} } OR EXISTS { MATCH (${el})-[:DECLARES]->(sa:Node {type: 'Argument'}) WHERE sa.props CONTAINS '"kind":"inherit"' })`;
 
-/** Cypher condition: job `j`'s effective permissions (spec §1.2) include a write scope. */
-export const hasWrite = (j: string): string => `EXISTS { ${effectivePermission(j, "wp")} AND ${grantsWrite("wp")} }`;
+/** Cypher condition: job `j`'s effective permissions (spec §1.2: the job's own, else the workflow's) include a write
+ * scope. */
+export const hasWrite = (j: string): string =>
+    `(EXISTS { MATCH (${j})-[:HAS_PERMISSION]->(wp:Node) WHERE ${grantsWrite("wp")} } OR (NOT EXISTS { MATCH (${j})-[:HAS_PERMISSION]->(:Node) } AND EXISTS { MATCH (wpw:Node {type: 'Workflow'})-[:HAS_JOB]->(${j}), (wpw)-[:HAS_PERMISSION]->(wp:Node) WHERE ${grantsWrite("wp")} }))`;
 
 /** Cypher condition: `x` is in a file that defines a workflow. */
 export const inWorkflowFile = (x: string): string =>
