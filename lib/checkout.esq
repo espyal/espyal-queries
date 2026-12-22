@@ -43,11 +43,14 @@ MATCH (st)-[:DECLARES]->(a:Node {type: 'Argument'}) WHERE a.name = 'ref' OR (a.n
 // The checkout's destination (`path:` normalised, `'.'` = the workspace root), in two variants: LadybugDB's OPTIONAL
 // MATCH nulls the bound step when the optional part is absent, so a checkout without `path:` takes the second.
 const norm = (v: string) => `regexp_replace(regexp_replace(${v}, '^(\\\\./)+', ''), '/+$', '')`;
-const DESTS = [
-    `MATCH (st)-[:DECLARES]->(:Node {type: 'Argument', name: 'path'})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(pv:Node)
-WITH st, j, a, CASE WHEN ${norm("pv.value")} IN ['', '.'] THEN '.' ELSE ${norm("pv.value")} END AS dest`,
-    `WITH st, j, a WHERE NOT EXISTS { MATCH (st)-[:DECLARES]->(:Node {type: 'Argument', name: 'path'}) } WITH st, j, a, '.' AS dest`,
+/** The destination of step `s`'s `path:` input as `dest` (normalised; `'.'` = the workspace root, also without
+ * `path:`), keeping the variables `carry` (which include `s`): one clause list per variant, each a separate query. */
+export const destClauses = (s: string, carry: string): string[] => [
+    `MATCH (${s})-[:DECLARES]->(:Node {type: 'Argument', name: 'path'})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(pv:Node)
+WITH ${carry}, CASE WHEN ${norm("pv.value")} IN ['', '.'] THEN '.' ELSE ${norm("pv.value")} END AS dest`,
+    `WITH ${carry} WHERE NOT EXISTS { MATCH (${s})-[:DECLARES]->(:Node {type: 'Argument', name: 'path'}) } WITH ${carry}, '.' AS dest`,
 ];
+const DESTS = destClauses("st", "st, j, a");
 /** `MATCH` clause: `c` a command that replaces or fetches workspace content from a ref (spec §2.6 untrusted fetch). */
 const FETCH = `MATCH (c:Node {type: 'ShellCommand'}) WHERE (c.name = 'git' AND regexp_matches(c.props, '"args":\\\\["(fetch|pull|checkout|switch|worktree)"')) OR (c.name = 'gh' AND regexp_matches(c.props, '"args":\\\\["pr","checkout"'))
 MATCH (j:Node {type: 'Job'}) WHERE ${inside("c", "j")}`;

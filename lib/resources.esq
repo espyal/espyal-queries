@@ -6,6 +6,7 @@
 import type { EsqSelector } from "espyal/query";
 import { strs } from "./cypher.esq";
 import { UP, UU, usesValue } from "./contexts.esq";
+import { destClauses, execRows } from "./checkout.esq";
 
 /** K-ARTIFACT, K-CACHE: an artifact or cache version an upload or save step writes (the files under its `path` flow
  * into it), anchored at the step's `uses:` value. Row kind: artifact or cache. */
@@ -18,8 +19,8 @@ export const uploadedOrCached: EsqSelector = {
  * fork pull request run the attacker controls every step); (b) the artifact has no analysed producer (`origin:
  * external`); (c) the downloading workflow is `workflow_run` and the producer is matched by name only (`any-name`,
  * `name`, `unknown-name`); (d) dawidd6/action-download-artifact with `allow_forks: true`. */
-export const UNTRUSTED_DOWNLOAD = `MATCH (ds:Node {type: 'Step'})-[:WRITES]->(d:Node {type: 'ResourceVersion'}), (av:Node {type: 'ResourceVersion'})-[l:FLOWS_TO]->(d)
-WHERE l.props CONTAINS '"channel":"artifact"' AND (
+export const UNTRUSTED_DOWNLOAD = `MATCH (ds:Node {type: 'Step'})-[dwr:WRITES]->(d:Node {type: 'ResourceVersion'}), (av:Node {type: 'ResourceVersion'})-[l:FLOWS_TO]->(d)
+WHERE dwr.props CONTAINS '"channel":"file"' AND l.props CONTAINS '"channel":"artifact"' AND (
   av.props CONTAINS '"origin":"external"'
   OR EXISTS { MATCH (uw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(ut:Node) WHERE uw.file = av.file AND ut.name IN ${strs([...UP, ...UU])} }
   OR (regexp_matches(l.props, '"match":"(any-name|name|unknown-name)"') AND EXISTS { MATCH (dw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(:Node {name: 'workflow_run'}) WHERE dw.file = ds.file })
@@ -29,4 +30,15 @@ WHERE l.props CONTAINS '"channel":"artifact"' AND (
 /** S-ART: downloaded file versions whose artifact may come from an untrusted producer. Row kind: the match. */
 export const untrustedArtifactFiles: EsqSelector = {
     cypher: `${UNTRUSTED_DOWNLOAD} RETURN DISTINCT d.id AS id, concat('artifact ', av.name) AS kind`,
+};
+
+/** K-EXEC-WS fed by S-ART (zero-hop sources and sinks, decision Q5): a later command or local action of the
+ * downloading job that runs repository code from the download's destination (a C-WSEXEC tool, a script, a `uses: ./`
+ * action under it). Downloads extract over the workspace as a wildcard file version that executed files are not
+ * linked to, so the destination is matched instead (shortcut: upgrade when executed paths READ downloaded versions). */
+export const untrustedArtifactExecs: EsqSelector = {
+    cypher: destClauses("ds", "ds, j").map(
+        (d) =>
+            `${UNTRUSTED_DOWNLOAD} MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(ds) WITH DISTINCT ds, j ${d} ${execRows("ds", "j", "dest", "ds, j, dest")} RETURN DISTINCT x.id AS id, 'runs downloaded files' AS kind`
+    ),
 };

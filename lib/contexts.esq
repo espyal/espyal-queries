@@ -52,13 +52,13 @@ export const triggeredBy = (w: string, events: readonly string[]): string =>
 
 /** Cypher condition: node `x` lies inside node `o` (same file, enclosing offsets). */
 export const inside = (x: string, o: string): string =>
-    `${x}.file = ${o}.file AND ${o}.startOffset <= ${x}.startOffset AND ${o}.endOffset >= ${x}.endOffset`;
+    `(${x}.file = ${o}.file AND ${o}.startOffset <= ${x}.startOffset AND ${o}.endOffset >= ${x}.endOffset)`;
 
 /** `MATCH` clause binding `x` to a `$flagged` node (a primary location of a chained rule's finding) that runs in job
  * `j` (bound before): inside the job's span, or inside a local action a step of the job calls (one level). Findings in
  * script files or deeper actions do not map to a job. */
 export const untrustedIn = (j: string, x: string): string =>
-    `MATCH (${x}:Node) WHERE ${x}.id IN $flagged AND ((${inside(x, j)}) OR EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node)-[:CALLS_ACTION]->(ua:Node {type: 'Action'}) WHERE ua.file = ${x}.file })`;
+    `MATCH (${x}:Node) WHERE (${x}.id IN $flagged AND (${inside(x, j)} OR EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node)-[:CALLS_ACTION]->(ua:Node {type: 'Action'}) WHERE ua.file = ${x}.file }))`;
 
 /** Cypher condition: job `j` runs with the token and secrets of the base repository for some trigger (spec §2.6
  * privilegedJobs): its workflow has a UP or TP trigger, directly or through a local caller. */
@@ -73,7 +73,7 @@ export const onlyUnprivileged = (j: string): string =>
 /** `MATCH` clause binding `p` to the effective `Permission` rows of job `j` (spec §1.2): the job's own, else the
  * workflow's. A job with neither has the repository default (`unknownDefault`). */
 export const effectivePermission = (j: string, p: string): string =>
-    `MATCH (po:Node)-[:HAS_PERMISSION]->(${p}:Node) WHERE po.id = ${j}.id OR (po.type = 'Workflow' AND EXISTS { MATCH (po)-[:HAS_JOB]->(${j}) } AND NOT EXISTS { MATCH (${j})-[:HAS_PERMISSION]->(:Node) })`;
+    `MATCH (po:Node)-[:HAS_PERMISSION]->(${p}:Node) WHERE (po.id = ${j}.id OR (po.type = 'Workflow' AND EXISTS { MATCH (po)-[:HAS_JOB]->(${j}) } AND NOT EXISTS { MATCH (${j})-[:HAS_PERMISSION]->(:Node) }))`;
 
 /** Cypher condition: permission row `p` grants `scope` write (`scope: write`, or `write-all`). */
 export const grantsWrite = (p: string, scope?: string): string =>
@@ -82,7 +82,7 @@ export const grantsWrite = (p: string, scope?: string): string =>
 /** Cypher condition: neither job `j` nor its workflow declares `permissions:` (the repository default applies, which
  * may be write: GitHub Docs, "Controlling permissions for GITHUB_TOKEN"). */
 export const unknownDefault = (j: string): string =>
-    `NOT EXISTS { MATCH (${j})-[:HAS_PERMISSION]->(:Node) } AND NOT EXISTS { MATCH (dw:Node {type: 'Workflow'})-[:HAS_JOB]->(${j}), (dw)-[:HAS_PERMISSION]->(:Node) }`;
+    `(NOT EXISTS { MATCH (${j})-[:HAS_PERMISSION]->(:Node) } AND NOT EXISTS { MATCH (dw:Node {type: 'Workflow'})-[:HAS_JOB]->(${j}), (dw)-[:HAS_PERMISSION]->(:Node) })`;
 
 /** `MATCH` clause binding `v` to the value `Scalar` of the `uses:` key of step `s` (the primary location of findings
  * about a step's action: spec §9 `uses-reference`). */
