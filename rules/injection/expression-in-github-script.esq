@@ -40,7 +40,7 @@ export default {
     accept: "possible",
     limitations: [
         "Only github-script versions with an action summary (v9.0.0) get the placement of the value in the JavaScript source; other versions take every expansion in script: as code text, which it is by definition (the github-script README: the script is a function body).",
-        "An expansion that lands only in a JavaScript comment is not reported when the summary shows it.",
+        "An expansion inside a JavaScript comment is reported: a newline, U+2028/U+2029 or */ in the value ends the comment.",
         "Artifact, cache and untrusted-checkout file contents are not sources of this rule yet.",
     ],
     remediation:

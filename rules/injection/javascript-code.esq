@@ -32,7 +32,7 @@ export default {
     limitations: [
         "child_process.spawn/execFile without a shell end as child-process (an unknown): argument injection is not judged in JavaScript; a shell: true option is not recognised.",
         "Module loads of computed specifiers end as unknown-call.",
-        "The event payload counts as a source whatever member is read from it.",
+        "The event payload is a source only through members that are, contain or lie under an attacker-controlled field (pull_request.title, comment.body …); numbers, ids, SHAs and logins are dropped, and a member with no literal name (computed) is kept.",
     ],
     remediation:
         "Never evaluate data. Use execFile or spawn without shell and with an argument array, and validate values against a strict pattern.",
