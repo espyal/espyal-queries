@@ -1,4 +1,5 @@
-// Shared exclusions (spec §5.0): annotation queries (params $source, $sink, $path) whose any row drops a finding.
+// Shared exclusions (spec §5.0): annotation queries (params $source, $sink, $path) that drop a finding when they return
+// a row. One that reads `$path` drops it only when it returns a row on every witness path (the engine tries up to 16).
 import { node, onPath, pathEdge, prop, str, strs } from "./cypher.esq";
 import { OPTPROG } from "./catalogs.esq";
 import { effectivePermission, grantsWrite, inside, onlyUnprivileged, unknownDefault } from "./contexts.esq";
