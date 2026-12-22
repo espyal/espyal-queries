@@ -3,6 +3,7 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, sourcedFile } from "../../lib/sinks.esq";
 import { guards } from "../../lib/interceptors.esq";
 import { xEventGate, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import { apiResponses, javascriptCuts, xApiUnprivilegedOnly } from "../../lib/javascript.esq";
 
 export default {
     id: "injection/file-to-code",
@@ -21,10 +22,11 @@ export default {
         nodeTypes: ["FileWrite", "ResourceVersion", "RunnerResource", "ShellCommand", "Job"],
         relationships: ["FLOWS_TO", "WRITES", "READS", "DECLARES", "CALLS_SCRIPT", "HAS_TRIGGER"],
     },
-    sources: untrustedInputs,
+    sources: [...untrustedInputs, apiResponses],
     sinks: sourcedFile,
+    barriers: javascriptCuts,
     interceptors: guards,
-    exclusions: [xEventGate, xUnprivilegedOnly, xBenignMember],
+    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [

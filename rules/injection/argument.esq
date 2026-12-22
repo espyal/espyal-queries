@@ -4,6 +4,7 @@ import { INJECTION_UNKNOWNS, commandArgument } from "../../lib/sinks.esq";
 import { dashDash, literalPrefix, textBarriers } from "../../lib/barriers.esq";
 import { iGuard } from "../../lib/interceptors.esq";
 import { xEventGate, xNotArgumentForm, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import { apiResponses, xApiUnprivilegedOnly } from "../../lib/javascript.esq";
 
 export default {
     id: "injection/argument",
@@ -23,11 +24,11 @@ export default {
         nodeTypes: ["ShellCommand", "Word", "Lit", "DblQuoted"],
         relationships: ["FLOWS_TO", "SON", "DERIVED_FROM", "HAS_TRIGGER"],
     },
-    sources: untrustedInputs,
+    sources: [...untrustedInputs, apiResponses],
     sinks: commandArgument,
     barriers: textBarriers,
     interceptors: [dashDash, literalPrefix, iGuard],
-    exclusions: [xEventGate, xUnprivilegedOnly, xNotArgumentForm, xBenignMember],
+    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xNotArgumentForm, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [

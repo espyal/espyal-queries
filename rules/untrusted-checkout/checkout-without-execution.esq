@@ -1,5 +1,6 @@
 import type { EsqFlowRule } from "espyal/query";
 import { eventGate, untrustedSelectors, unexecutedCheckouts } from "../../lib/checkout.esq";
+import { prBaseCut, prLookupResponses } from "../../lib/javascript.esq";
 
 const PRIVILEGED_PR_EVENTS = [
     "pull_request_target",
@@ -28,7 +29,8 @@ export default {
         nodeTypes: ["Step", "Argument", "ExternalReference", "ContextProperty", "ShellCommand", "Scalar", "Trigger"],
         relationships: ["CALLS_ACTION", "DECLARES", "HAS_STEP", "FLOWS_TO", "HAS_TRIGGER"],
     },
-    sources: untrustedSelectors,
+    sources: [untrustedSelectors, prLookupResponses],
+    barriers: [prBaseCut],
     sinks: unexecutedCheckouts,
     exclusions: [eventGate(PRIVILEGED_PR_EVENTS)],
     interceptors: [

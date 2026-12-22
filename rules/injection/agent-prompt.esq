@@ -3,6 +3,7 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, agentInputs } from "../../lib/sinks.esq";
 import { guards } from "../../lib/interceptors.esq";
 import { xEventGate, xNoPrivilege, xBenignMember } from "../../lib/exclusions.esq";
+import { apiResponses, javascriptCuts } from "../../lib/javascript.esq";
 
 export default {
     id: "injection/agent-prompt",
@@ -22,8 +23,9 @@ export default {
         nodeTypes: ["Step", "Argument", "ExternalReference", "Job", "Permission", "Secret"],
         relationships: ["CALLS_ACTION", "DECLARES", "BINDS_INPUT", "FLOWS_TO", "HAS_PERMISSION", "READS"],
     },
-    sources: untrustedInputs,
+    sources: [...untrustedInputs, apiResponses],
     sinks: agentInputs,
+    barriers: javascriptCuts,
     interceptors: guards,
     exclusions: [xEventGate, xNoPrivilege, xBenignMember],
     unknowns: INJECTION_UNKNOWNS.filter((k) => k !== "external-input"),

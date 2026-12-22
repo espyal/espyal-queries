@@ -1,0 +1,9 @@
+on: issues
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: a
+        uses: ./.github/actions/a
+      - run: echo "${{ steps.a.outputs.kind }}"

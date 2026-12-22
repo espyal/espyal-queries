@@ -4,6 +4,7 @@ import { INJECTION_UNKNOWNS, stdoutLog } from "../../lib/sinks.esq";
 import { quietCut, stopCommands, textBarriers } from "../../lib/barriers.esq";
 import { iGuard } from "../../lib/interceptors.esq";
 import { xBenignMember, xEventGate, xMidLine, xRefNameLine, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+import { apiResponses, javascriptStderrLog, xApiUnprivilegedOnly } from "../../lib/javascript.esq";
 
 export default {
     id: "injection/workflow-command",
@@ -22,11 +23,11 @@ export default {
         nodeTypes: ["StandardStream", "ShellCommand", "ShellProcess", "CallExpression"],
         relationships: ["FLOWS_TO", "DECLARES", "SON", "HAS_TRIGGER"],
     },
-    sources: untrustedInputs,
-    sinks: stdoutLog,
+    sources: [...untrustedInputs, apiResponses],
+    sinks: [stdoutLog, javascriptStderrLog],
     barriers: [...textBarriers, quietCut],
     interceptors: [stopCommands, iGuard],
-    exclusions: [xEventGate, xUnprivilegedOnly, xRefNameLine, xMidLine, xBenignMember],
+    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xRefNameLine, xMidLine, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [

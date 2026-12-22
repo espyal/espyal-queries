@@ -1,6 +1,7 @@
 import type { EsqFlowRule } from "espyal/query";
 import { eventGate, gatedExecutedCheckouts, nameRe, SEL, untrustedSelectors } from "../../lib/checkout.esq";
 import { str } from "../../lib/cypher.esq";
+import { prBaseCut, prLookupResponses } from "../../lib/javascript.esq";
 
 const SHA_FIELDS = SEL.filter((f) => f.sha).flatMap((f) => f.names);
 
@@ -30,7 +31,8 @@ export default {
             "HAS_TRIGGER",
         ],
     },
-    sources: untrustedSelectors,
+    sources: [untrustedSelectors, prLookupResponses],
+    barriers: [prBaseCut],
     sinks: gatedExecutedCheckouts,
     exclusions: [
         eventGate([

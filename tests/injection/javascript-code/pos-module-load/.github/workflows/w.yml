@@ -1,0 +1,9 @@
+on: issue_comment
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/p.js
+        env:
+          PLUGIN: ${{ github.event.comment.body }}

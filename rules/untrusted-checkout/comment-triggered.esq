@@ -1,5 +1,6 @@
 import type { EsqFlowRule } from "espyal/query";
 import { eventGate, executedCheckouts, gateGuards, untrustedSelectors } from "../../lib/checkout.esq";
+import { prBaseCut, prLookupResponses } from "../../lib/javascript.esq";
 
 const COMMENT_EVENTS = [
     "issue_comment",
@@ -27,7 +28,8 @@ export default {
         nodeTypes: ["Step", "Argument", "ExternalReference", "ContextProperty", "ShellCommand", "Scalar", "Trigger"],
         relationships: ["CALLS_ACTION", "DECLARES", "HAS_STEP", "FLOWS_TO", "CALLS_SCRIPT", "HAS_TRIGGER"],
     },
-    sources: untrustedSelectors,
+    sources: [untrustedSelectors, prLookupResponses],
+    barriers: [prBaseCut],
     sinks: executedCheckouts,
     exclusions: [eventGate(COMMENT_EVENTS)],
     interceptors: gateGuards,

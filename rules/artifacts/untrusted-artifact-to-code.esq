@@ -5,6 +5,7 @@ import { strs } from "../../lib/cypher.esq";
 import { iGuard } from "../../lib/interceptors.esq";
 import { untrustedArtifactExecs, untrustedArtifactFiles } from "../../lib/resources.esq";
 import { codeSinks, envFile, INJECTION_UNKNOWNS } from "../../lib/sinks.esq";
+import { untrustedArtifactRequires } from "../../lib/javascript.esq";
 
 export default {
     id: "artifacts/untrusted-artifact-to-code",
@@ -26,8 +27,8 @@ export default {
         nodeTypes: ["ResourceVersion", "Step", "FileRead", "ShellCommand", "FileWrite", "Scalar"],
         relationships: ["FLOWS_TO", "WRITES", "READS", "HAS_STEP", "HAS_TRIGGER"],
     },
-    sources: [untrustedArtifactFiles, untrustedArtifactExecs],
-    sinks: [...codeSinks, envFile, untrustedArtifactExecs],
+    sources: [untrustedArtifactFiles, untrustedArtifactExecs, untrustedArtifactRequires],
+    sinks: [...codeSinks, envFile, untrustedArtifactExecs, untrustedArtifactRequires],
     barriers: textBarriers,
     exclusions: [
         // The consumer runs without base-repository privileges (only fork pull request triggers): nothing to gain.

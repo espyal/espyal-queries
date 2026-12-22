@@ -4,6 +4,7 @@ import { INJECTION_UNKNOWNS, javascriptCode } from "../../lib/sinks.esq";
 import { predicateCut } from "../../lib/barriers.esq";
 import { guards } from "../../lib/interceptors.esq";
 import { xEventGate, xNotCodeArgument, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import { apiResponses, javascriptCuts, javascriptModuleLoad, xApiUnprivilegedOnly } from "../../lib/javascript.esq";
 
 export default {
     id: "injection/javascript-code",
@@ -22,11 +23,11 @@ export default {
         nodeTypes: ["OpaqueCall", "ChildProcess", "CallExpression", "ContextProperty", "EnvironmentEntry"],
         relationships: ["FLOWS_TO", "DERIVED_FROM", "SON", "CALLS", "HAS_TRIGGER"],
     },
-    sources: untrustedInputs,
-    sinks: javascriptCode,
-    barriers: [predicateCut],
+    sources: [...untrustedInputs, apiResponses],
+    sinks: [javascriptCode, javascriptModuleLoad],
+    barriers: [predicateCut, ...javascriptCuts],
     interceptors: guards,
-    exclusions: [xEventGate, xUnprivilegedOnly, xNotCodeArgument, xBenignMember],
+    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xNotCodeArgument, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [

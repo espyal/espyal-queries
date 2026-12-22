@@ -1,0 +1,9 @@
+name: a
+outputs:
+  kind:
+    description: k
+  text:
+    description: t
+runs:
+  using: node20
+  main: index.js

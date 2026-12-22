@@ -1,0 +1,16 @@
+on: issue_comment
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        id: gs
+        with:
+          script: |
+            const pr = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            core.setOutput("sha", pr.data.base.sha);
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.gs.outputs.sha }}
+      - run: npm test

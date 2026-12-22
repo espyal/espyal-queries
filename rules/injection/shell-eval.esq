@@ -4,6 +4,7 @@ import { INJECTION_UNKNOWNS, shellEval } from "../../lib/sinks.esq";
 import { textBarriers } from "../../lib/barriers.esq";
 import { guards } from "../../lib/interceptors.esq";
 import { xEventGate, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import { apiResponses, xApiUnprivilegedOnly } from "../../lib/javascript.esq";
 
 export default {
     id: "injection/shell-eval",
@@ -23,11 +24,11 @@ export default {
         nodeTypes: ["ShellCommand", "Word", "Lit", "StandardStream"],
         relationships: ["FLOWS_TO", "SON", "DERIVED_FROM", "DECLARES", "CALLS_SCRIPT", "HAS_TRIGGER"],
     },
-    sources: untrustedInputs,
+    sources: [...untrustedInputs, apiResponses],
     sinks: shellEval,
     barriers: textBarriers,
     interceptors: guards,
-    exclusions: [xEventGate, xUnprivilegedOnly, xBenignMember],
+    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xBenignMember],
     unknowns: INJECTION_UNKNOWNS.filter((k) => k !== "eval"),
     accept: "possible",
     limitations: [

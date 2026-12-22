@@ -4,6 +4,7 @@ import { INJECTION_UNKNOWNS, envFile } from "../../lib/sinks.esq";
 import { envFileBarriers, textBarriers } from "../../lib/barriers.esq";
 import { guards } from "../../lib/interceptors.esq";
 import { xEventGate, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import { apiResponses, xApiUnprivilegedOnly } from "../../lib/javascript.esq";
 
 export default {
     id: "injection/env-file",
@@ -24,11 +25,11 @@ export default {
         nodeTypes: ["FileWrite", "RunnerVariable", "ResourceVersion", "RunnerResource"],
         relationships: ["FLOWS_TO", "WRITES", "DECLARES", "HAS_TRIGGER"],
     },
-    sources: untrustedInputs,
+    sources: [...untrustedInputs, apiResponses],
     sinks: envFile,
     barriers: textBarriers,
     interceptors: [...envFileBarriers, ...guards],
-    exclusions: [xEventGate, xUnprivilegedOnly, xBenignMember],
+    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xBenignMember],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [
