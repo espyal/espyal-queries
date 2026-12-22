@@ -1,0 +1,51 @@
+import type { EsqGraphRule } from "espyal/query";
+import { privilegedJob, UNTRUSTED_EXECUTION, untrustedIn, usesValue, UU } from "../../lib/contexts.esq";
+import { strs } from "../../lib/cypher.esq";
+
+export default {
+    id: "cache/poisonable-cache-restore",
+    kind: "graph",
+    name: "Privileged job restores a cache that untrusted code can write",
+    message: "This step restores a cache entry that a job running untrusted code saves",
+    description:
+        "A job in which untrusted code runs (found by the untrusted-checkout, artifact or injection rules) saves a cache entry, and a privileged job (push, release, schedule, workflow_dispatch, …) restores an entry with the same or a compatible key. The untrusted code controls the saved files (and, with the runner's cache token, any entry of the scope), so the privileged job builds or publishes with attacker-controlled dependencies or tools.",
+    invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
+    severity: "high",
+    cwe: ["CWE-345", "CWE-349"],
+    taxonomy: ["T-CACHE-01"],
+    context:
+        "A cache save (actions/cache, actions/cache/save) in a job with untrusted code execution, under a trigger whose runs write the default branch's cache scope, and a restore in another job of a privileged workflow.",
+    requires: {
+        nodeTypes: ["ResourceVersion", "Step", "Job", "Workflow"],
+        relationships: ["WRITES", "READS", "HAS_STEP", "HAS_JOB", "HAS_TRIGGER"],
+    },
+    after: UNTRUSTED_EXECUTION,
+    match: {
+        cypher: `MATCH (sj:Node {type: 'Job'})-[:HAS_STEP]->(ss:Node {type: 'Step'})-[sw:WRITES]->(cv:Node {type: 'ResourceVersion'}) WHERE sw.props CONTAINS '"channel":"cache"'
+AND EXISTS { MATCH (swf:Node {type: 'Workflow'})-[:HAS_JOB]->(sj), (swf)-[:HAS_TRIGGER]->(st:Node) WHERE NOT st.name IN ${strs(UU)} }
+${untrustedIn("sj", "x")}
+WITH sj, ss, cv, collect(DISTINCT x.id) AS ev
+MATCH (rj:Node {type: 'Job'})-[:HAS_STEP]->(rs:Node {type: 'Step'})-[r:READS]->(cv) WHERE r.props CONTAINS '"channel":"cache"' AND rj.id <> sj.id AND ${privilegedJob("rj")}
+${usesValue("rs", "u")}
+RETURN u.id AS id, 'possible' AS certainty, [ss.id, cv.id] + ev AS evidence`,
+    },
+    interceptors: [
+        // CA12: the saver's runs are refused cache writes in the default branch's scope (low-trust triggers, GitHub
+        // changelog 2026-06-26) or write only a pull request's scope (fork pull request events).
+        `MATCH (cv:Node {type: 'ResourceVersion'}), (w:Node {type: 'Workflow'}) WHERE cv.id IN $path AND w.file = cv.file AND NOT EXISTS { MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE NOT t.name IN ${strs(UU)} AND NOT regexp_matches(cv.props, concat('"saveRefusedOn":\\\\[[^\\\\]]*"', t.name, '"')) } RETURN cv.id AS id, 'save-refused' AS kind, 'every trigger of the saving workflow is refused default-branch cache writes or writes a pull request scope' AS text, 'GitHub refuses cache saves to the default branch scope from runs of low-trust triggers (pull_request_target, issue_comment, workflow_run, …), and pull_request runs save only to the pull request ref scope (GitHub Docs, Dependency caching reference)' AS barrier`,
+    ],
+    limitations: [
+        "Only form (a) is implemented: a modelled save-to-restore link. Form (b) of the specification (any restore in a repository with an untrusted-write job, through the runtime token) needs its own rule id for the strict set.",
+        "Caches built into setup actions (setup-node cache:, setup-python cache:) are not modelled; branch scopes are not modelled; a workflow-level cache write override is not seen.",
+        "What the restored content does later is not traced: the restore is the finding.",
+        "Needs the actions/cache summaries.",
+    ],
+    remediation:
+        "Do not restore caches in release or deploy jobs; use separate cache keys for privileged workflows; remove the untrusted code execution from jobs that save caches.",
+    references: [
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching",
+    ],
+    tags: ["cache", "supply-chain", "untrusted-code"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;
