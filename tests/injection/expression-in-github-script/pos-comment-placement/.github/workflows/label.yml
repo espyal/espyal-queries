@@ -8,3 +8,8 @@ jobs:
           script: |
             // labels the pull request ${{ github.event.pull_request.title }}
             await github.rest.issues.addLabels({ ...context.repo, issue_number: context.issue.number, labels: ["triage"] });
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            /* ${{ github.event.pull_request.body }} */
+            await github.rest.issues.addLabels({ ...context.repo, issue_number: context.issue.number, labels: ["triage"] });

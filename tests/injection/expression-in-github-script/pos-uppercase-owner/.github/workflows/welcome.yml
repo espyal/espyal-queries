@@ -1,0 +1,10 @@
+on: issues
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: Actions/GitHub-Script@v7
+        with:
+          script: |
+            const body = `${{ github.event.issue.body }}`;
+            core.info(body.length);

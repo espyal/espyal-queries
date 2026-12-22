@@ -15,13 +15,13 @@ export const runScriptText: EsqSelector = {
 };
 
 /** K-JS-TEXT and K-JS-TEXT-Y: a `${{ }}` expression in the `script` input of `actions/github-script` (any version:
- * the input is the body of an async function, github-script README), spliced into the JavaScript source before it is
- * parsed. Not when every JavaScript Interpolation the summary placed for it lands in a comment. */
+ * the input is the body of an async function, github-script README; owner and repository matched case-insensitively,
+ * as GitHub resolves them), spliced into the JavaScript source before it is parsed. Also inside a JavaScript comment:
+ * a comment is no barrier, since a newline, U+2028/U+2029 or `*` `/` in the value ends it (ECMAScript, "Comments" and "Line Terminators"; the
+ * same reasoning as quoting, spec §2.5). */
 export const githubScriptText: EsqSelector = {
     cypher: `MATCH ${node("e", "Expression")}-[:FLOWS_TO]->${node("a", "Argument")}<-[:DECLARES]-${node("st", "Step")}-[:CALLS_ACTION]->${node("x", "ExternalReference")}
-WHERE lower(a.name) = 'script' AND x.name STARTS WITH 'actions/github-script@'
-  AND NOT (EXISTS { MATCH ${node("i", "Interpolation")} WHERE i.language = 'javascript' AND i.props CONTAINS e.id }
-       AND NOT EXISTS { MATCH ${node("i", "Interpolation")} WHERE i.language = 'javascript' AND i.props CONTAINS e.id AND NOT ${prop("i", "placement", "comment")} })
+WHERE lower(a.name) = 'script' AND lower(x.name) STARTS WITH 'actions/github-script@'
 RETURN DISTINCT e.id AS id`,
 };
 
@@ -37,8 +37,10 @@ const dashC = `'-[a-zA-Z]*c[a-zA-Z]*'`;
 export const shellEval: EsqSelector = {
     cypher: [
         `MATCH ${argWord} WHERE ${prop("c", "evaluates", true)} AND a.key = 'args' AND a.idx >= 1 AND c.name IN ['eval', 'trap', 'alias'] RETURN w.id AS id, c.id AS anchor, c.name AS kind`,
-        `MATCH ${argWord}, (ce)-[b:SON]->${node("o", "Word")}-[:SON]->${node("l", "Lit")} WHERE ${prop("c", "evaluates", true)} AND a.key = 'args' AND b.key = 'args' AND b.idx = a.idx - 1 AND b.idx >= 1 AND l.value =~ ${dashC} RETURN w.id AS id, c.id AS anchor, c.name AS kind`,
-        `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE ${prop("c", "evaluates", true)} AND s.name = 'stdin' AND NOT c.name IN ['eval', 'trap', 'alias'] AND NOT EXISTS { MATCH (c)-[:DERIVED_FROM]->(:Node)-[b:SON]->${node("o", "Word")}-[:SON]->${node("l", "Lit")} WHERE b.key = 'args' AND b.idx >= 1 AND l.value =~ ${dashC} } RETURN s.id AS id, c.id AS anchor, c.name AS kind`,
+        // Two filtered relationships from one node in one MATCH lose rows in LadybugDB 0.21.2 depending on the plan
+        // (F3): the option word is matched after a WITH.
+        `MATCH ${argWord} WHERE ${prop("c", "evaluates", true)} AND a.key = 'args' AND a.idx >= 2 WITH c, ce, w, a.idx AS ai MATCH (ce)-[b:SON]->${node("o", "Word")}-[:SON]->${node("l", "Lit")} WHERE b.key = 'args' AND b.idx = ai - 1 AND l.value =~ ${dashC} RETURN w.id AS id, c.id AS anchor, c.name AS kind`,
+        `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE ${prop("c", "evaluates", true)} AND s.name = 'stdin' AND NOT c.name IN ['eval', 'trap', 'alias'] WITH c, s WHERE NOT EXISTS { MATCH (c)-[:DERIVED_FROM]->(:Node)-[b:SON]->${node("o", "Word")} WHERE b.key = 'args' AND b.idx >= 1 AND EXISTS { MATCH (o)-[:SON]->${node("l", "Lit")} WHERE l.value =~ ${dashC} } } RETURN s.id AS id, c.id AS anchor, c.name AS kind`,
     ],
 };
 
@@ -105,7 +107,7 @@ const toLog = (s: string) =>
 export const stdoutLog: EsqSelector = {
     cypher: [
         `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE s.name = 'stdout' AND ${toLog("s")} RETURN s.id AS id, c.id AS anchor, c.name AS kind`,
-        `MATCH (x:Node)-[r:FLOWS_TO]->${node("s", "StandardStream")}, (kc:Node)-[a:SON]->(x) WHERE s.language = 'javascript' AND s.name = 'stdout' AND ${prop("r", "via", "STDOUT")} AND a.key = 'arguments' AND ${toLog("s")} RETURN x.id AS id, kc.id AS anchor, 'stdout' AS kind`,
+        `MATCH (x:Node)-[r:FLOWS_TO]->${node("s", "StandardStream")} WHERE s.language = 'javascript' AND s.name = 'stdout' AND ${prop("r", "via", "STDOUT")} AND ${toLog("s")} WITH x MATCH (kc:Node)-[a:SON]->(x) WHERE a.key = 'arguments' RETURN x.id AS id, kc.id AS anchor, 'stdout' AS kind`,
     ],
 };
 
@@ -144,14 +146,24 @@ export const INJECTION_UNKNOWNS = [
     "dynamic-command",
 ] as const;
 
+/** OUT-HOP nodes (exclusions.esq `isOutHop`). */
+const outHops: EsqSelector = { cypher: `MATCH (oh:Node) WHERE ${isOutHop("oh")} RETURN oh.id AS id` };
+
+/** Nodes an OUT-HOP reaches within 20 FLOWS_TO hops. Searched from the bound OUT-HOP ids by shortest path (one BFS per
+ * out-hop): enumerating `*1..20` walks into every sink candidate exhausts LadybugDB's buffer pool on large JavaScript
+ * graphs, and the planner evaluates an inline OUT-HOP filter after the expansion. */
+const outputReached: EsqSelector = {
+    cypher: `MATCH (oh:Node) WHERE oh.id IN $outHops MATCH (oh)-[:FLOWS_TO* SHORTEST 1..20]->(k:Node) RETURN DISTINCT k.id AS id`,
+    uses: { outHops },
+};
+
 /** The sinks of `sel` that an output feeds (an OUT-HOP node flows into them within 20 hops), for
  * `injection/output-to-code`. The traversal stops at the first sink it reaches, so a `${{ }}` that writes an output
- * (itself a K-SHELL-TEXT sink) would otherwise hide the code that reads the output later. */
+ * (itself a K-SHELL-TEXT sink) would otherwise hide the code that reads the output later. Each query of `sel` must have
+ * a `WHERE` directly before its `RETURN … .id AS id`. */
 export const outputFed = (sel: EsqSelector): EsqSelector => ({
     cypher: (Array.isArray(sel.cypher) ? sel.cypher : [sel.cypher]).map((q) =>
-        q.replace(
-            /\sRETURN (DISTINCT )?(\w+)\.id AS id/,
-            (m, _d, v) => ` AND EXISTS { MATCH (oh:Node)-[:FLOWS_TO*1..20]->(${v}) WHERE ${isOutHop("oh")} }${m}`
-        )
+        q.replace(/\sRETURN (DISTINCT )?(\w+)\.id AS id/, (m, _d, v) => ` AND ${v}.id IN $fed${m}`)
     ),
+    uses: { ...sel.uses, fed: outputReached },
 });

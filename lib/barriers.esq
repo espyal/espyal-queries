@@ -28,6 +28,13 @@ export const sizeCut: EsqBarrier = {
     reason: "the value is the decimal length of the input, not its text (GNU Bash manual §3.5.3, ${#parameter})",
 };
 
+/** B-QUIET (cut, `injection/workflow-command`): the standard output of `grep -q` (`--quiet`, `--silent`) carries
+ * nothing: the result is the exit status. */
+export const quietCut: EsqBarrier = {
+    cypher: `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("o", "StandardStream")} WHERE c.name IN ['grep', 'egrep', 'fgrep'] AND o.name = 'stdout' WITH c, o WHERE EXISTS { MATCH (c)-[:DERIVED_FROM]->(:Node)-[b:SON]->${node("w", "Word")} WHERE b.key = 'args' AND b.idx >= 1 AND EXISTS { MATCH (w)-[:SON]->${node("l", "Lit")} WHERE l.value =~ '-[a-zA-Z]*q[a-zA-Z]*' OR l.value IN ['--quiet', '--silent'] } } RETURN o.id AS id`,
+    reason: "grep -q writes nothing to standard output; only its exit status is used (POSIX.1-2017 grep: -q, quiet)",
+};
+
 /** The cuts of every text sink. */
 export const textBarriers: EsqBarrier[] = [predicateCut, sizeCut];
 
@@ -85,8 +92,11 @@ const noSplit = `NOT ${pathEdge(prop("r", "split", true))}`;
 
 /** B-DASHDASH (interceptor barrier, `injection/argument` form b): a literal `--` argument earlier in the same command
  * ends option parsing, for a C-OPTPROG program that honours it (POSIX.1-2017 XBD 12.2 Guideline 10). */
-export const dashDash = `MATCH (w:Node {id: $sink})<-[a:SON]-(ce:Node)<-[:DERIVED_FROM]-${node("c", "ShellCommand")}, (ce)-[b:SON]->${node("d", "Word")}-[:SON]->${node("l", "Lit")}
-WHERE a.key = 'args' AND b.key = 'args' AND b.idx >= 1 AND b.idx < a.idx AND l.value = '--' AND c.name IN ${strs(OPTPROG.filter((p) => p.dashdash).map((p) => p.name))} AND ${noSplit}
+export const dashDash = `MATCH (w:Node {id: $sink})<-[a:SON]-(ce:Node)<-[:DERIVED_FROM]-${node("c", "ShellCommand")}
+WHERE a.key = 'args' AND c.name IN ${strs(OPTPROG.filter((p) => p.dashdash).map((p) => p.name))} AND ${noSplit}
+WITH c, ce, a.idx AS ai
+MATCH (ce)-[b:SON]->${node("d", "Word")}-[:SON]->${node("l", "Lit")}
+WHERE b.key = 'args' AND b.idx >= 1 AND b.idx < ai AND l.value = '--'
 RETURN DISTINCT d.id AS id, 'dashdash' AS kind, concat(c.name, ' -- ends option parsing before this argument') AS text, 'a literal -- earlier in the command ends option parsing, so the value cannot become an option (POSIX.1-2017 XBD 12.2, Utility Syntax Guideline 10; the program honours --)' AS barrier`;
 
 /** B-LITPREFIX (interceptor barrier, `injection/argument` form b): the argument word starts with literal text (`x`,

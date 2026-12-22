@@ -1,0 +1,21 @@
+on:
+  issues:
+    types: [opened, edited]
+permissions:
+  contents: read
+  issues: write
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          B: ${{ github.event.issue.body }}
+        run: |
+          echo "$B"
+          printf '%s\n' "$B" >> "$GITHUB_STEP_SUMMARY"
+          echo "BODY<<EOF" >> "$GITHUB_ENV"
+          echo "$B" >> "$GITHUB_ENV"
+          echo "EOF" >> "$GITHUB_ENV"
+          eval "echo $B"
+          bash -c "echo $B"
+          gh issue comment 1 --body $B
