@@ -42,10 +42,13 @@ export const untrustedArtifactFiles: EsqSelector = {
 /** K-EXEC-WS fed by S-ART (zero-hop sources and sinks, decision Q5): a later command or local action of the
  * downloading job that runs repository code from the download's destination (a C-WSEXEC tool, a script, a `uses: ./`
  * action under it). Downloads extract over the workspace as a wildcard file version that executed files are not
- * linked to, so the destination is matched instead (shortcut: upgrade when executed paths READ downloaded versions). */
+ * linked to, so the destination is matched instead (shortcut: upgrade when executed paths READ downloaded versions).
+ * Download steps are made distinct before the job is joined: n same-name uploads and downloads make n² links, and
+ * without that barrier LadybugDB's plan for the job join filled the buffer pool from n = 100, even when no link
+ * qualified (O7). */
 export const untrustedArtifactExecs: EsqSelector = {
     cypher: destClauses("ds", "ds, j").map(
         (d) =>
-            `${UNTRUSTED_DOWNLOAD} MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(ds) WITH DISTINCT ds, j ${d} ${execRows("ds", "j", "dest", "ds, j, dest")} RETURN DISTINCT x.id AS id, 'runs downloaded files' AS kind`
+            `${UNTRUSTED_DOWNLOAD} WITH DISTINCT ds MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(ds) WITH DISTINCT ds, j ${d} ${execRows("ds", "j", "dest", "ds, j, dest")} RETURN DISTINCT x.id AS id, 'runs downloaded files' AS kind`
     ),
 };
