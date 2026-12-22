@@ -134,8 +134,12 @@ export const untrustedSelectors: EsqSelector = {
         `MATCH (n:Node) WHERE n.type IN ['ContextProperty', 'RunnerVariable'] AND regexp_matches(n.name, ${str(nameRe(SEL.flatMap((f) => f.names)))}) RETURN n.id AS id, n.name AS kind`,
         `MATCH (c:Node {type: 'ShellCommand', name: 'gh'})-[:DECLARES]->(o:Node {type: 'StandardStream', name: 'stdout'}) WHERE regexp_matches(c.props, '"args":\\\\["(pr","(view|diff|list)|issue","view|api)"') RETURN o.id AS id, 'gh output' AS kind`,
         `${CHECKOUT_ARG} MATCH (a)-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(v:Node) WHERE v.value CONTAINS 'pull/' RETURN a.id AS id, 'pull request ref' AS kind`,
-        // The literal may sit inside quotes (a DblQuoted child of the word).
-        `MATCH (w:Node {type: 'Word'})-[:FLOWS_TO]->(c:Node {type: 'ShellCommand', name: 'git'}) WITH w, c MATCH (w)-[:SON*1..3]->(l:Node {type: 'Lit'}) WHERE l.value CONTAINS 'pull/' RETURN DISTINCT c.id AS id, 'pull request ref' AS kind`,
+        // The literal is a child of the word, or of a double-quoted part of it ("+refs/pull/${PR}/head"). Depths spelled
+        // out and bound from git commands: a variable-length SON was planned over the whole graph (F29 class).
+        ...["", "-[:SON]->(:Node {type: 'DblQuoted'})"].map(
+            (q) =>
+                `MATCH (c:Node {type: 'ShellCommand', name: 'git'}) WITH c MATCH (w:Node {type: 'Word'})-[:FLOWS_TO]->(c) WITH w, c MATCH (w)${q}-[:SON]->(l:Node {type: 'Lit'}) WHERE l.value CONTAINS 'pull/' RETURN DISTINCT c.id AS id, 'pull request ref' AS kind`
+        ),
         // A static refspec (quoted or not): an argument text of the git command.
         `MATCH (c:Node {type: 'ShellCommand', name: 'git'}) WHERE regexp_matches(c.props, '"args":\\\\["(fetch|pull|checkout|switch|worktree)",.*"[^"]*pull/') RETURN c.id AS id, 'pull request ref' AS kind`,
         `MATCH (c:Node {type: 'ShellCommand', name: 'gh'}) WHERE regexp_matches(c.props, '"args":\\\\["pr","checkout"') RETURN c.id AS id, 'gh pr checkout' AS kind`,

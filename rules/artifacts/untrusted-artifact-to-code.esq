@@ -40,7 +40,7 @@ export default {
         "unzip/tar of a downloaded archive and API downloads (gh run download, github.rest.actions.downloadArtifact) are not modelled.",
         "Files extracted over the workspace are not linked to the files later commands run; an execution is counted when it runs from the download's destination after the download in the same job (the workspace root when no path is given).",
         "Content checks (hashes, format validation) are not recognised.",
-        "A same-run artifact counts only when the untrusted-checkout, injection or artifact rules report untrusted code in the uploading job (a job of the workflow file itself; uploads inside composite actions are not tied to a job).",
+        "A same-run artifact counts only when the untrusted-checkout or injection rules report untrusted code in the uploading job, a job of the workflow file itself (uploads inside composite actions are not tied to a job; a producer that itself runs an untrusted artifact, a chain A to B to C, is not followed).",
         "Needs the action summaries (artifact content); without them the rule finds nothing.",
     ],
     remediation:
