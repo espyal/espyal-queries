@@ -1,0 +1,32 @@
+// Artifacts and caches (spec §2.1 S-ART, §2.3 K-ARTIFACT/K-CACHE, §5.4, §5.5): uploads and cache saves as sinks, and
+// downloaded files from a producer an attacker may control as sources. Basis: GitHub Security Lab Part 1 ("Artifacts
+// resulting from untrusted PR data are themselves untrusted"), Part 4 (workflow_run artifacts "not verified"; cache
+// poisoning through the runtime token); GitHub Docs "Store and share data with workflow artifacts", "Dependency
+// caching reference". Content links come from Espyal's action summaries (upload/download-artifact, dawidd6, cache).
+import type { EsqSelector } from "espyal/query";
+import { strs } from "./cypher.esq";
+import { UP, UU, usesValue } from "./contexts.esq";
+
+/** K-ARTIFACT, K-CACHE: an artifact or cache version an upload or save step writes (the files under its `path` flow
+ * into it), anchored at the step's `uses:` value. Row kind: artifact or cache. */
+export const uploadedOrCached: EsqSelector = {
+    cypher: `MATCH (st:Node {type: 'Step'})-[w:WRITES]->(v:Node {type: 'ResourceVersion'}) WHERE regexp_matches(w.props, '"channel":"(artifact|cache)"') ${usesValue("st", "u")} RETURN v.id AS id, u.id AS anchor, CASE WHEN w.props CONTAINS '"channel":"cache"' THEN 'cache' ELSE 'artifact' END AS kind`,
+};
+
+/** `MATCH` clauses: `ds` a download step, `d` a file version it writes, fed by artifact version `av` through edge `l`,
+ * where the producer may be untrusted (S-ART): (a) the uploading workflow has a fork-reachable trigger (UU or UP: in a
+ * fork pull request run the attacker controls every step); (b) the artifact has no analysed producer (`origin:
+ * external`); (c) the downloading workflow is `workflow_run` and the producer is matched by name only (`any-name`,
+ * `name`, `unknown-name`); (d) dawidd6/action-download-artifact with `allow_forks: true`. */
+export const UNTRUSTED_DOWNLOAD = `MATCH (ds:Node {type: 'Step'})-[:WRITES]->(d:Node {type: 'ResourceVersion'}), (av:Node {type: 'ResourceVersion'})-[l:FLOWS_TO]->(d)
+WHERE l.props CONTAINS '"channel":"artifact"' AND (
+  av.props CONTAINS '"origin":"external"'
+  OR EXISTS { MATCH (uw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(ut:Node) WHERE uw.file = av.file AND ut.name IN ${strs([...UP, ...UU])} }
+  OR (regexp_matches(l.props, '"match":"(any-name|name|unknown-name)"') AND EXISTS { MATCH (dw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(:Node {name: 'workflow_run'}) WHERE dw.file = ds.file })
+  OR EXISTS { MATCH (ds)-[:DECLARES]->(:Node {type: 'Argument', name: 'allow_forks'})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(af:Node) WHERE lower(af.value) = 'true' }
+)`;
+
+/** S-ART: downloaded file versions whose artifact may come from an untrusted producer. Row kind: the match. */
+export const untrustedArtifactFiles: EsqSelector = {
+    cypher: `${UNTRUSTED_DOWNLOAD} RETURN DISTINCT d.id AS id, concat('artifact ', av.name) AS kind`,
+};
