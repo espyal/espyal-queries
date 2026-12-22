@@ -1,0 +1,17 @@
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: build.yml
+          name: status
+          path: ${{ runner.temp }}/status
+          allow_forks: true
+      - id: read
+        run: echo "result=$(cat "$RUNNER_TEMP/status/result")" >> "$GITHUB_OUTPUT"
+      - run: echo "passed=${{ steps.read.outputs.result == 'success' }}"

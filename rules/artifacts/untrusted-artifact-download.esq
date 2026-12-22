@@ -1,0 +1,39 @@
+import type { EsqGraphRule } from "espyal/query";
+import { PRIVILEGED, usesValue } from "../../lib/contexts.esq";
+import { strs } from "../../lib/cypher.esq";
+import { UNTRUSTED_DOWNLOAD } from "../../lib/resources.esq";
+
+const allowForks = `EXISTS { MATCH (ds)-[:DECLARES]->(:Node {type: 'Argument', name: 'allow_forks'})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(fv:Node) WHERE lower(fv.value) = 'true' }`;
+
+export default {
+    id: "artifacts/untrusted-artifact-download",
+    kind: "graph",
+    name: "Privileged workflow downloads artifacts of another, possibly untrusted run",
+    message:
+        "This step downloads an artifact that a fork pull request run (or an unidentified producer) can upload, in a privileged workflow",
+    description:
+        "A workflow with base-repository privileges downloads an artifact whose producer an attacker may control: a workflow triggered by fork pull requests or other fork-reachable events, an artifact no analysed workflow uploads, a name-only match under workflow_run, or dawidd6/action-download-artifact with allow_forks: true. Whether the content then reaches code is decided by artifacts/untrusted-artifact-to-code; this rule reports the download itself.",
+    invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
+    severity: "low",
+    cwe: ["CWE-345", "CWE-494"],
+    taxonomy: ["T-ART-01"],
+    context: "Consumer workflows with a privileged trigger; downloads modelled by the action summaries.",
+    requires: {
+        nodeTypes: ["Step", "ResourceVersion", "Argument", "Scalar", "Workflow", "Trigger"],
+        relationships: ["WRITES", "FLOWS_TO", "DECLARES", "HAS_TRIGGER"],
+    },
+    match: {
+        cypher: `${UNTRUSTED_DOWNLOAD} AND EXISTS { MATCH (cw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(ct:Node) WHERE cw.file = ds.file AND ct.name IN ${strs(PRIVILEGED)} }
+WITH DISTINCT ds ${usesValue("ds", "u")}
+RETURN u.id AS id, CASE WHEN ${allowForks} THEN 'definite' ELSE 'possible' END AS certainty, [ds.id] AS evidence`,
+    },
+    limitations: [
+        "Needs the action summaries (download and upload models); downloads with gh run download or the REST API are not seen.",
+        "Whether the producing run can be a fork pull request is inferred from the producer's triggers; repository settings are not visible.",
+    ],
+    remediation:
+        "Treat downloaded artifacts as untrusted data: download to $RUNNER_TEMP, validate the content, and never execute it; do not set allow_forks: true.",
+    references: ["https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/"],
+    tags: ["artifacts", "workflow_run", "hardening"],
+    ruleset: ["strict"],
+} satisfies EsqGraphRule;

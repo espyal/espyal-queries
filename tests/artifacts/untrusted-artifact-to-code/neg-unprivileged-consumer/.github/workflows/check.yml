@@ -1,0 +1,11 @@
+on: pull_request
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: build.yml
+          name: site
+          allow_forks: true
+      - run: make check

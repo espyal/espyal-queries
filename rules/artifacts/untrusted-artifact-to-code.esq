@@ -1,0 +1,52 @@
+import type { EsqFlowRule } from "espyal/query";
+import { textBarriers } from "../../lib/barriers.esq";
+import { PRIVILEGED } from "../../lib/contexts.esq";
+import { strs } from "../../lib/cypher.esq";
+import { iGuard } from "../../lib/interceptors.esq";
+import { untrustedArtifactExecs, untrustedArtifactFiles } from "../../lib/resources.esq";
+import { codeSinks, envFile, INJECTION_UNKNOWNS } from "../../lib/sinks.esq";
+
+export default {
+    id: "artifacts/untrusted-artifact-to-code",
+    kind: "flow",
+    name: "Artifact from an untrusted run used as code in a privileged workflow",
+    message:
+        "Content of an artifact an untrusted run can produce reaches code, the job environment or an execution in a privileged workflow",
+    description:
+        "A privileged workflow (workflow_run, push, pull_request_target, …) downloads an artifact that a fork pull request run uploaded, or that it cannot tie to a trusted producer, and then uses its content as code: it interpolates or sources it, writes it to GITHUB_ENV or GITHUB_PATH, or runs scripts, build tools or local actions from the directory it extracted into. The attacker controls every file of the artifact, so the privileged job runs attacker code.",
+    invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
+    severity: "high",
+    cwe: ["CWE-345", "CWE-494", "CWE-349", "CWE-829"],
+    taxonomy: ["T-ART-01"],
+    context:
+        "Consumer workflows with a privileged trigger (workflow_run, pull_request_target, issue_comment, push, …); producers triggered by fork-reachable events, unknown producers, name-only matches under workflow_run, or dawidd6 downloads with allow_forks: true.",
+    requires: {
+        nodeTypes: ["ResourceVersion", "Step", "FileRead", "ShellCommand", "FileWrite", "Scalar"],
+        relationships: ["FLOWS_TO", "WRITES", "READS", "HAS_STEP", "HAS_TRIGGER"],
+    },
+    sources: [untrustedArtifactFiles, untrustedArtifactExecs],
+    sinks: [...codeSinks, envFile, untrustedArtifactExecs],
+    barriers: textBarriers,
+    exclusions: [
+        // The consumer runs without base-repository privileges (only fork pull request triggers): nothing to gain.
+        `MATCH (s:Node {id: $sink}), (w:Node {type: 'Workflow'}) WHERE w.file = s.file AND NOT EXISTS { MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE t.name IN ${strs([...PRIVILEGED, "workflow_call"])} } RETURN w.id AS id`,
+    ],
+    interceptors: [iGuard],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "unzip/tar of a downloaded archive and API downloads (gh run download, github.rest.actions.downloadArtifact) are not modelled.",
+        "Files extracted over the workspace are not linked to the files later commands run; an execution is counted when it runs from the download's destination after the download in the same job (the workspace root when no path is given).",
+        "Content checks (hashes, format validation) are not recognised.",
+        "Needs the action summaries (artifact content); without them the rule finds nothing.",
+    ],
+    remediation:
+        "Treat artifact content as data: download it to $RUNNER_TEMP or a dedicated directory, validate its format (a number is a number), never source, execute or write it to GITHUB_ENV, and do not run build tools in the directory it extracts into.",
+    references: [
+        "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+        "https://docs.github.com/en/actions/reference/security/secure-use#mitigating-the-risks-of-untrusted-code-checkout",
+    ],
+    tags: ["artifacts", "workflow_run", "untrusted-input"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

@@ -1,0 +1,14 @@
+name: ci
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p meta
+          echo "${{ github.event.number }}" > meta/pr-number
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meta
+          path: meta/
