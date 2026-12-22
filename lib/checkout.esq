@@ -158,8 +158,8 @@ RETURN w.id AS id`;
 /** B-CO-GUARD (interceptor, barrier; spec §2.5): actions/checkout v4.4.0 (resolved by commit or exact tag) refuses
  * to check out fork pull request head or merge commits under pull_request_target and pull-request workflow_run unless
  * `allow-unsafe-pr-checkout` is true (actions/checkout src/unsafe-pr-checkout-helper.ts). Not under a major tag. */
-export const checkoutGuard = `MATCH (a:Node {id: $sink})<-[:DECLARES]-(st:Node {type: 'Step'})-[ca:CALLS_ACTION]->(:Node)
-WHERE a.type = 'Argument' AND ca.props CONTAINS '"version":"v4.4.0"' AND regexp_matches(ca.props, '"match":"(revision|tag)"')
+export const checkoutGuard = `MATCH (a:Node {id: $sink})<-[:DECLARES]-(st:Node {type: 'Step'}) WHERE a.type = 'Argument'
+WITH st MATCH (st)-[ca:CALLS_ACTION]->(:Node) WHERE ca.props CONTAINS '"version":"v4.4.0"' AND regexp_matches(ca.props, '"match":"(revision|tag)"')
 AND NOT EXISTS { MATCH (st)-[:DECLARES]->(:Node {type: 'Argument', name: 'allow-unsafe-pr-checkout'})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(u:Node) WHERE lower(u.value) <> 'false' }
 RETURN st.id AS id, 'checkout-guard' AS kind, 'actions/checkout v4.4.0 refuses fork pull request code under pull_request_target and workflow_run' AS text, 'actions/checkout v4.4.0 refuses to check out fork pull request head or merge commits under pull_request_target and pull-request workflow_run runs unless allow-unsafe-pr-checkout is true (actions/checkout src/unsafe-pr-checkout-helper.ts)' AS barrier`;
 

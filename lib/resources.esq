@@ -11,7 +11,7 @@ import { destClauses, execRows } from "./checkout.esq";
 /** K-ARTIFACT, K-CACHE: an artifact or cache version an upload or save step writes (the files under its `path` flow
  * into it), anchored at the step's `uses:` value. Row kind: artifact or cache. */
 export const uploadedOrCached: EsqSelector = {
-    cypher: `MATCH (st:Node {type: 'Step'})-[w:WRITES]->(v:Node {type: 'ResourceVersion'}) WHERE regexp_matches(w.props, '"channel":"(artifact|cache)"') ${usesValue("st", "u")} RETURN v.id AS id, u.id AS anchor, CASE WHEN w.props CONTAINS '"channel":"cache"' THEN 'cache' ELSE 'artifact' END AS kind`,
+    cypher: `MATCH (st:Node {type: 'Step'})-[w:WRITES]->(v:Node {type: 'ResourceVersion'}) WHERE regexp_matches(w.props, '"channel":"(artifact|cache)"') WITH st, v, w.props AS wp ${usesValue("st", "u")} RETURN v.id AS id, u.id AS anchor, CASE WHEN wp CONTAINS '"channel":"cache"' THEN 'cache' ELSE 'artifact' END AS kind`,
 };
 
 /** `MATCH` clauses: `ds` a download step, `d` a file version it writes, fed by artifact version `av` through edge `l`,

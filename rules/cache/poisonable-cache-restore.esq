@@ -21,11 +21,13 @@ export default {
     },
     after: UNTRUSTED_EXECUTION,
     match: {
-        cypher: `MATCH (sj:Node {type: 'Job'})-[:HAS_STEP]->(ss:Node {type: 'Step'})-[sw:WRITES]->(cv:Node {type: 'ResourceVersion'}) WHERE sw.props CONTAINS '"channel":"cache"'
-AND EXISTS { MATCH (swf:Node {type: 'Workflow'})-[:HAS_JOB]->(sj), (swf)-[:HAS_TRIGGER]->(st:Node) WHERE NOT st.name IN ${strs(UU)} }
+        // Filtered relationships are matched alone, then joined after a WITH (LadybugDB filter bug, F3).
+        cypher: `MATCH (ss:Node {type: 'Step'})-[sw:WRITES]->(cv:Node {type: 'ResourceVersion'}) WHERE sw.props CONTAINS '"channel":"cache"'
+WITH ss, cv MATCH (sj:Node {type: 'Job'})-[:HAS_STEP]->(ss) WHERE EXISTS { MATCH (swf:Node {type: 'Workflow'})-[:HAS_JOB]->(sj), (swf)-[:HAS_TRIGGER]->(st:Node) WHERE NOT st.name IN ${strs(UU)} }
 ${untrustedIn("sj", "x")}
 WITH sj, ss, cv, collect(DISTINCT x.id) AS ev
-MATCH (rj:Node {type: 'Job'})-[:HAS_STEP]->(rs:Node {type: 'Step'})-[r:READS]->(cv) WHERE r.props CONTAINS '"channel":"cache"' AND rj.id <> sj.id AND ${privilegedJob("rj")}
+MATCH (rs:Node {type: 'Step'})-[r:READS]->(cv) WHERE r.props CONTAINS '"channel":"cache"'
+WITH sj, ss, cv, ev, rs MATCH (rj:Node {type: 'Job'})-[:HAS_STEP]->(rs) WHERE rj.id <> sj.id AND ${privilegedJob("rj")}
 ${usesValue("rs", "u")}
 RETURN u.id AS id, 'possible' AS certainty, [ss.id, cv.id] + ev AS evidence`,
     },
