@@ -7,7 +7,7 @@ export default {
     name: "Privileged trigger without a use for its privileges",
     message: "This trigger runs with base-repository privileges, but no job uses a secret or a declared write scope",
     description:
-        "The workflow is triggered by pull_request_target, workflow_run or issue_comment, which anyone can cause and which run with the base repository's secrets and token, yet every job declares read-only permissions and uses no secret other than GITHUB_TOKEN. The privileged trigger adds attack surface (cache scope, token, a later edit that adds a secret) without a need for it.",
+        "The workflow is triggered by pull_request_target, workflow_run or issue_comment, which anyone can cause and which run with the base repository's secrets and token, yet every job declares read-only permissions, uses no secret other than GITHUB_TOKEN and saves no dependency cache (which writes the default branch's cache scope). The privileged trigger adds attack surface (cache scope, token, a later edit that adds a secret) without a need for it.",
     invariant: "A workflow that untrusted actors can trigger runs with no more privilege than it needs.",
     severity: "low",
     cwe: ["CWE-862"],
@@ -22,6 +22,7 @@ export default {
     limitations: [
         "A job that writes through GITHUB_TOKEN under the repository default permissions cannot be judged (left to the strict companion).",
         "Writes the workflow performs through a third-party token passed as a plain input are judged by the secret it reads.",
+        "Only actions/cache and actions/cache/save count as cache writes; setup-* actions that cache through their own inputs are not recognised.",
     ],
     remediation:
         "Use pull_request (or a pull_request workflow plus a separate privileged workflow_run follow-up that handles only trusted data).",
