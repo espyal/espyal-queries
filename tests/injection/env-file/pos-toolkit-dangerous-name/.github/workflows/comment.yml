@@ -1,0 +1,10 @@
+on: issue_comment
+jobs:
+  store:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            core.exportVariable("NODE_PATH_EXTRA", "x");
+            core.exportVariable("PYTHONPATH", context.payload.comment.body);

@@ -1,0 +1,55 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, githubScriptText } from "../../lib/sinks.esq";
+import { textBarriers } from "../../lib/barriers.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xEventGate, xOutputHop, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/expression-in-github-script",
+    kind: "flow",
+    name: "Untrusted input expanded into github-script code",
+    message:
+        "An attacker-controlled value is spliced into the JavaScript source of actions/github-script before it is parsed",
+    description:
+        "An attacker-controllable value reaches a ${{ }} expansion inside the script input of actions/github-script, directly or through env, inputs, matrix values or runner records. The script is the body of an async function that GitHub expands before Node.js parses it, so the value becomes JavaScript code running with the job's token. Values carried by outputs are reported by injection/output-to-code.",
+    invariant: "Attacker-controlled data never becomes part of the code a privileged run executes.",
+    severity: "high",
+    cwe: ["CWE-94", "CWE-95"],
+    taxonomy: ["T-INJ-02"],
+    context:
+        "Workflows triggered by an event that supplies the value to a privileged run; reusable workflows and local actions, whose caller decides the event.",
+    requires: {
+        nodeTypes: [
+            "Expression",
+            "Argument",
+            "Step",
+            "ExternalReference",
+            "Interpolation",
+            "ContextProperty",
+            "Trigger",
+        ],
+        relationships: ["FLOWS_TO", "DECLARES", "CALLS_ACTION", "HAS_TRIGGER"],
+    },
+    sources: untrustedInputs,
+    sinks: githubScriptText,
+    barriers: textBarriers,
+    interceptors: guards,
+    exclusions: [xEventGate, xUnprivilegedOnly, xOutputHop],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "Only github-script versions with an action summary (v9.0.0) get the placement of the value in the JavaScript source; other versions take every expansion in script: as code text, which it is by definition (the github-script README: the script is a function body).",
+        "An expansion that lands only in a JavaScript comment is not reported when the summary shows it.",
+        "Artifact, cache and untrusted-checkout file contents are not sources of this rule yet.",
+    ],
+    remediation:
+        "Do not expand untrusted values with ${{ }} inside script:. Pass them through env: and read process.env.NAME, or read them from the context object (context.payload) inside the script.",
+    references: [
+        "https://docs.github.com/en/actions/concepts/security/script-injections",
+        "https://github.com/actions/github-script#readme",
+        "https://securitylab.github.com/resources/github-actions-untrusted-input/",
+    ],
+    tags: ["injection", "javascript"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

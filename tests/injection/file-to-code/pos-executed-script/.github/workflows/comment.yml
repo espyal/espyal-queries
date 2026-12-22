@@ -1,0 +1,12 @@
+on: issue_comment
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          echo "#!/bin/sh" > "$RUNNER_TEMP/step.sh"
+          echo "$BODY" > ./step.sh
+          chmod +x ./step.sh
+      - run: ./step.sh

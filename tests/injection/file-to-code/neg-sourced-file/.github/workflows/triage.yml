@@ -1,0 +1,11 @@
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          printf '%s' "$TITLE" > issue.txt
+          ISSUE_TITLE=$(cat issue.txt)
+          echo "length ${#ISSUE_TITLE}"

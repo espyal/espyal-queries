@@ -1,0 +1,97 @@
+// Barriers (spec §2.5). Cuts: nodes a value cannot pass in any text sink, because what leaves them provably carries
+// none of the source's text. A flow that reaches a sink only through a cut is reported suppressed with the reason.
+// Interceptor barriers (a `barrier` row that suppresses one finding in one sink context) are listed with the
+// interceptors their rules use (interceptors.esq). Explicit non-barriers, never used as cuts or suppressions: quoting
+// of `${{ }}` (substituted before parsing, GitHub Docs "Script injections"), `env:` indirection (it changes the sink
+// class, not the value), double quotes on `$VAR` for code sinks, `toJSON`/`format`/`join`/`fromJSON`/`tr`/`sed`/`jq`
+// and every other transform, and `if:` guards (annotations only).
+import type { EsqBarrier } from "espyal/query";
+import { node, pathEdge, prop, strs } from "./cypher.esq";
+import { OPTPROG, RANDOM, isDangerEnv, programIn } from "./catalogs.esq";
+import { inside } from "./contexts.esq";
+import { REF_NAMES, sourceKey } from "./sources.esq";
+
+// Nodes all of whose inflows have `kind` k (and that have one).
+const onlyInflow = (k: string) =>
+    `MATCH (n:Node) WHERE EXISTS { MATCH (:Node)-[:FLOWS_TO]->(n) } AND NOT EXISTS { MATCH (:Node)-[r:FLOWS_TO]->(n) WHERE NOT ${prop("r", "kind", k)} } RETURN n.id AS id`;
+
+/** B-PRED (cut): a value computed only by predicates (`contains`, `startsWith`, `endsWith`, `==`, `!=`, `<`, `!` …;
+ * bash test operands) is a boolean or an exit status, not the source's text. */
+export const predicateCut: EsqBarrier = {
+    cypher: onlyInflow("predicate"),
+    reason: 'the value is the boolean result of a predicate, not the input\'s text (GitHub Docs, "Evaluate expressions in workflows and actions": contains, startsWith, endsWith, comparison and ! return booleans; bash tests yield an exit status)',
+};
+
+/** B-SIZE (cut): a length or count (`${#X}`) is a decimal number. JavaScript `.length` is a member read and not cut. */
+export const sizeCut: EsqBarrier = {
+    cypher: onlyInflow("size"),
+    reason: "the value is the decimal length of the input, not its text (GNU Bash manual §3.5.3, ${#parameter})",
+};
+
+/** The cuts of every text sink. */
+export const textBarriers: EsqBarrier[] = [predicateCut, sizeCut];
+
+// ---- Interceptor barriers (a `barrier` row suppresses the finding; spec §2.5) --------------------------------------
+
+// The record versions a sink FileWrite writes, with their resource: `v`, `res`.
+const records = `MATCH (f:Node {id: $sink})-[:WRITES]->${node("v", "ResourceVersion")}<-[:DECLARES]-${node("res", "RunnerResource")}`;
+// The resource `res` is a GITHUB_ENV record of a static name outside C-DANGERENV.
+const safeEnvName = `${prop("res", "kind", "env")} AND res.name IS NOT NULL AND NOT ${prop("res", "symbolic", true)} AND NOT ${isDangerEnv("res.name")}`;
+// No named record of the write is unsafe: a dangerous or non-static name, another format, a PATH entry.
+const noUnsafeRecord = (format: string) =>
+    `NOT EXISTS { MATCH (f)-[:WRITES]->${node("v2", "ResourceVersion")}<-[:DECLARES]-${node("r2", "RunnerResource")} WHERE NOT ${prop("r2", "symbolic", true)} AND (NOT ${prop("r2", "kind", "env")} OR r2.name IS NULL OR ${isDangerEnv("r2.name")} OR NOT ${prop("v2", "format", format)}) }`;
+
+/** B-REFNAME (interceptor barrier, `injection/env-file`): a line-format GITHUB_ENV record of a static, non-dangerous
+ * name whose value is a git ref name. Not for GITHUB_PATH (the value itself is the entry), not for text sinks. */
+export const refNameRecord = `${records}
+MATCH (src:Node {id: $source})
+WITH f, v, res, ${sourceKey} AS k
+WHERE k IN ${strs(REF_NAMES)} AND ${prop("v", "format", "line")} AND ${safeEnvName} AND ${noUnsafeRecord("line")}
+RETURN DISTINCT f.id AS id, 'record' AS kind, concat('GITHUB_ENV record ', res.name, ' (line format) of a git ref name') AS text, 'git ref names contain no ASCII control characters, so the value cannot end the line and start a forged record (git-check-ref-format(1)); the record keeps its static, non-dangerous name' AS barrier`;
+
+/** B-TOOLKIT-DELIM (interceptor barrier, `injection/env-file`): `core.exportVariable` of a static, non-dangerous name:
+ * the toolkit writes the record with a random delimiter and refuses a value that contains it. */
+export const toolkitRecord = `${records}
+WHERE ${prop("f", "api", "@actions/core.exportVariable")} AND ${safeEnvName}
+RETURN DISTINCT f.id AS id, 'record' AS kind, concat('core.exportVariable(', res.name, ')') AS text, 'the toolkit writes name<<ghadelimiter_<uuid> and refuses a value containing the delimiter (actions/toolkit packages/core/src/file-command.ts prepareKeyValueMessage), so the value stays inside this one variable of a static, non-dangerous name' AS barrier`;
+
+// The stdout of a C-RANDOM command flows into the FileWrite (or command stdout) `x`.
+const randomInto = (x: string) =>
+    `EXISTS { MATCH ${node("rc", "ShellCommand")}-[:DECLARES]->${node("ro", "StandardStream")}, (ro)-[:FLOWS_TO*1..10]->(${x}) WHERE ro.name = 'stdout' AND ${programIn("rc", RANDOM)} }`;
+
+/** B-RANDOM-DELIM (interceptor barrier, `injection/env-file`): a heredoc GITHUB_ENV record of a static,
+ * non-dangerous name whose delimiter is computed (no static `delimiter`) and whose writes carry the output of a
+ * C-RANDOM command: the value cannot predict the delimiter line. `$RANDOM` (15 bits) is not accepted. */
+export const randomDelimiterRecord = `${records}
+WHERE ${prop("v", "format", "heredoc")} AND NOT v.props CONTAINS '"delimiter":' AND ${safeEnvName} AND ${noUnsafeRecord("heredoc")}
+  AND EXISTS { MATCH (v)<-[:WRITES]-${node("f2", "FileWrite")} WHERE ${randomInto("f2")} }
+RETURN DISTINCT f.id AS id, 'record' AS kind, concat('GITHUB_ENV heredoc record ', res.name, ' with a random delimiter') AS text, 'the heredoc delimiter is generated per run by a random source, and the value cannot contain a line it cannot predict (GitHub Docs, workflow commands: the delimiter must not occur on a line of its own within the value)' AS barrier`;
+
+/** The interceptor barriers of `injection/env-file`. */
+export const envFileBarriers = [refNameRecord, toolkitRecord, randomDelimiterRecord];
+
+/** Barrier for `injection/workflow-command`: an earlier command of the same step prints `::stop-commands::<token>`
+ * with a token from a C-RANDOM command, and no command between it and the sink prints a `::<token>::` resume line. */
+export const stopCommands = `MATCH (s:Node {id: $sink}), ${node("st", "Step")}, ${node("e", "ShellCommand")}-[:DECLARES]->${node("eo", "StandardStream")}
+WHERE ${inside("s", "st")} AND ${inside("e", "st")} AND e.startOffset < s.startOffset AND eo.name = 'stdout'
+  AND EXISTS { MATCH (e)-[:DERIVED_FROM]->(:Node)-[:SON*1..4]->${node("l", "Lit")} WHERE l.value STARTS WITH '::stop-commands::' }
+  AND ${randomInto("eo")}
+  AND NOT EXISTS { MATCH ${node("e2", "ShellCommand")}-[:DECLARES]->${node("eo2", "StandardStream")}, (e2)-[:DERIVED_FROM]->(:Node)-[:SON*1..4]->${node("l2", "Lit")}
+                   WHERE ${inside("e2", "st")} AND e2.startOffset > e.startOffset AND e2.startOffset < s.startOffset AND eo2.name = 'stdout' AND l2.value STARTS WITH '::' AND NOT l2.value STARTS WITH '::stop-commands::' AND ${randomInto("eo2")} }
+RETURN DISTINCT e.id AS id, 'stop-commands' AS kind, 'workflow commands stopped with a random token before this line' AS text, 'the runner ignores workflow commands after ::stop-commands::<token> until ::<token>:: is printed, and the token is random and unique for the run (GitHub Docs, workflow commands: stopping and starting workflow commands)' AS barrier`;
+
+// Argument form (b) only: no edge on the path splits the value into several words.
+const noSplit = `NOT ${pathEdge(prop("r", "split", true))}`;
+
+/** B-DASHDASH (interceptor barrier, `injection/argument` form b): a literal `--` argument earlier in the same command
+ * ends option parsing, for a C-OPTPROG program that honours it (POSIX.1-2017 XBD 12.2 Guideline 10). */
+export const dashDash = `MATCH (w:Node {id: $sink})<-[a:SON]-(ce:Node)<-[:DERIVED_FROM]-${node("c", "ShellCommand")}, (ce)-[b:SON]->${node("d", "Word")}-[:SON]->${node("l", "Lit")}
+WHERE a.key = 'args' AND b.key = 'args' AND b.idx >= 1 AND b.idx < a.idx AND l.value = '--' AND c.name IN ${strs(OPTPROG.filter((p) => p.dashdash).map((p) => p.name))} AND ${noSplit}
+RETURN DISTINCT d.id AS id, 'dashdash' AS kind, concat(c.name, ' -- ends option parsing before this argument') AS text, 'a literal -- earlier in the command ends option parsing, so the value cannot become an option (POSIX.1-2017 XBD 12.2, Utility Syntax Guideline 10; the program honours --)' AS barrier`;
+
+/** B-LITPREFIX (interceptor barrier, `injection/argument` form b): the argument word starts with literal text (`x`,
+ * `./`, `--opt=`), so the untrusted part cannot be its leading `-`. */
+export const literalPrefix = `MATCH (w:Node {id: $sink})-[a:SON]->(first:Node)
+WHERE a.key = 'parts' AND a.idx = 0 AND ${noSplit}
+  AND ((first.type IN ['Lit', 'SglQuoted'] AND NOT first.id IN $path) OR EXISTS { MATCH (first)-[b:SON]->(inner:Node) WHERE first.type = 'DblQuoted' AND b.idx = 0 AND inner.type = 'Lit' AND NOT inner.id IN $path })
+RETURN DISTINCT first.id AS id, 'prefix' AS kind, 'the argument starts with literal text' AS text, 'the untrusted value is not the first part of its argument word, so it cannot supply the leading - of an option (POSIX.1-2017 XBD 12.2, Utility Syntax Guidelines 3 and 5)' AS barrier`;

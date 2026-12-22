@@ -1,0 +1,43 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, sourcedFile } from "../../lib/sinks.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xEventGate, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/file-to-code",
+    kind: "flow",
+    name: "Untrusted data written to a file that is later sourced or executed",
+    message: "An attacker-controlled value is written to a file that this command sources or executes",
+    description:
+        "An attacker-controllable value is written into a workspace or temporary file whose version is later read by source (.) or run as a script or by an interpreter in the same job, so the data becomes code.",
+    invariant: "Attacker-controlled data never becomes part of the code a privileged run executes.",
+    severity: "high",
+    cwe: ["CWE-94", "CWE-829"],
+    taxonomy: ["T-INJ-02", "T-INJ-01"],
+    context:
+        "Workflows triggered by an event that supplies the value to a privileged run; reusable workflows and local actions, whose caller decides the event.",
+    requires: {
+        nodeTypes: ["FileWrite", "ResourceVersion", "RunnerResource", "ShellCommand", "Job"],
+        relationships: ["FLOWS_TO", "WRITES", "READS", "DECLARES", "CALLS_SCRIPT", "HAS_TRIGGER"],
+    },
+    sources: untrustedInputs,
+    sinks: sourcedFile,
+    interceptors: guards,
+    exclusions: [xEventGate, xUnprivilegedOnly],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "File effects of external programs (cp, git, unzip, curl -o) are not modelled.",
+        "A file run by path is matched to the written file by its path in the same job; files loaded as JavaScript modules are not sinks.",
+        "Inert without the runner layer.",
+    ],
+    remediation: "Treat data files as data: parse them (read, jq) instead of sourcing or executing them.",
+    references: [
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+        "https://www.gnu.org/software/bash/manual/bash.html#index-source",
+        "https://cwe.mitre.org/data/definitions/94.html",
+    ],
+    tags: ["injection", "shell", "files"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

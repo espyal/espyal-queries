@@ -1,0 +1,42 @@
+import type { EsqFlowRule } from "espyal/query";
+import { lowTrustInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, codeSinks } from "../../lib/sinks.esq";
+import { textBarriers } from "../../lib/barriers.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xNotCodeArgument } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/low-trust-input",
+    kind: "flow",
+    name: "Dispatch or caller-supplied input expanded into code",
+    message: "An input supplied by a dispatcher or an unknown caller is expanded or evaluated as code here",
+    description:
+        "A workflow_dispatch input, github.event.inputs.*, a repository_dispatch client_payload field, or an input of a reusable workflow or composite action read inside the definition reaches a code sink (${{ }} in run: or github-script, eval, sh -c, JavaScript eval or shell child processes, sourced files). Only actors with write access dispatch, and callers outside the repository are not known, so this is hygiene: the value should be handled as data.",
+    invariant: "Data never becomes part of the code a run executes.",
+    severity: "low",
+    cwe: ["CWE-78", "CWE-94"],
+    taxonomy: ["T-INJ-01"],
+    context: "Any workflow or action; no event gate.",
+    requires: {
+        nodeTypes: ["Input", "ContextProperty", "Expression", "Script", "ShellCommand"],
+        relationships: ["FLOWS_TO", "BINDS_INPUT", "REFERS_TO"],
+    },
+    sources: lowTrustInputs,
+    sinks: codeSinks,
+    barriers: textBarriers,
+    interceptors: guards,
+    exclusions: [xNotCodeArgument],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "Inputs of reusable workflows and composite actions are reported from inside the definition whatever their callers pass; caller-supplied untrusted values are reported by the other injection rules.",
+    ],
+    remediation:
+        'Bind inputs to env: and use the variable quoted ("$INPUT"); validate dispatch inputs (type: choice, patterns).',
+    references: [
+        "https://docs.github.com/en/actions/concepts/security/script-injections",
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs",
+    ],
+    tags: ["injection", "hygiene"],
+    ruleset: ["strict"],
+} satisfies EsqFlowRule;

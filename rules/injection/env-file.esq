@@ -1,0 +1,48 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, envFile } from "../../lib/sinks.esq";
+import { envFileBarriers, textBarriers } from "../../lib/barriers.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xEventGate, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/env-file",
+    kind: "flow",
+    name: "Untrusted data written to GITHUB_ENV or GITHUB_PATH",
+    message:
+        "An attacker-controlled value is written to GITHUB_ENV or GITHUB_PATH; later steps of this job run with it",
+    description:
+        "An attacker-controllable value reaches an environment-file write (a redirect or tee to $GITHUB_ENV / $GITHUB_PATH, core.exportVariable, core.addPath, an fs append). The value can set a variable that changes what later steps run (LD_PRELOAD, BASH_ENV, …), inject further records through a newline or a predictable heredoc delimiter, or prepend a directory to PATH.",
+    invariant:
+        "Attacker-controlled data never decides the environment or the programs of later steps of a privileged job.",
+    severity: "high",
+    cwe: ["CWE-74", "CWE-93", "CWE-454", "CWE-913"],
+    taxonomy: ["T-INJ-03"],
+    context:
+        "Workflows triggered by an event that supplies the value to a privileged run; reusable workflows and local actions, whose caller decides the event.",
+    requires: {
+        nodeTypes: ["FileWrite", "RunnerVariable", "ResourceVersion", "RunnerResource"],
+        relationships: ["FLOWS_TO", "WRITES", "DECLARES", "HAS_TRIGGER"],
+    },
+    sources: untrustedInputs,
+    sinks: envFile,
+    barriers: textBarriers,
+    interceptors: [...envFileBarriers, ...guards],
+    exclusions: [xEventGate, xUnprivilegedOnly],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "GITHUB_ENV writes by unparsed programs are invisible; the deprecated ::set-env:: command is reported by injection/unsecure-commands-enabled instead.",
+        "Without the runner layer the record's format and name are unknown, so no record barrier applies and more is reported.",
+        "A heredoc delimiter counts as random when a random source's output reaches the record's writes; which segment it fills is not checked.",
+    ],
+    remediation:
+        "Do not write untrusted values to GITHUB_ENV or GITHUB_PATH. If needed, validate the value against a strict pattern and write it with core.exportVariable or a heredoc with a random delimiter, never under a name that changes program behaviour.",
+    references: [
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-environment-variable",
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+        "https://cwe.mitre.org/data/definitions/454.html",
+    ],
+    tags: ["injection", "environment"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

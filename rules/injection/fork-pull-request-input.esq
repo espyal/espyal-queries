@@ -1,0 +1,43 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, codeSinks } from "../../lib/sinks.esq";
+import { textBarriers } from "../../lib/barriers.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xEventGate, xNotCodeArgument, xNotUnprivilegedOnly } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/fork-pull-request-input",
+    kind: "flow",
+    name: "Pull request author input expanded into code of an unprivileged pull request run",
+    message:
+        "A pull request author's value is expanded or evaluated as code in a run triggered only by fork pull request events",
+    description:
+        "The findings the default rule set drops under X-UU-ONLY: a pull request title, body, branch name or similar reaches a code sink in a workflow whose only triggers that supply the value are pull_request, pull_request_review or pull_request_review_comment. A fork pull request run gets a read-only token and no secrets, and its author already controls the code it runs, so the injection gains nothing; it is still unsafe code that becomes exploitable if the triggers change.",
+    invariant: "Attacker-controlled data never becomes part of the code a run executes.",
+    severity: "low",
+    cwe: ["CWE-78", "CWE-94"],
+    taxonomy: ["T-INJ-01"],
+    context: "Workflows whose triggers supply the value only through fork pull request events.",
+    requires: {
+        nodeTypes: ["ContextProperty", "Expression", "Script", "Workflow", "Trigger"],
+        relationships: ["FLOWS_TO", "HAS_TRIGGER"],
+    },
+    sources: untrustedInputs,
+    sinks: codeSinks,
+    barriers: textBarriers,
+    interceptors: guards,
+    exclusions: [xEventGate, xNotUnprivilegedOnly, xNotCodeArgument],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "Code sinks only: env-file, argument and workflow-command forms in fork pull request runs are not reported in any rule set.",
+    ],
+    remediation:
+        'Bind the value to env: and use the variable quoted ("$TITLE") so the workflow stays safe if it is later given privileged triggers.',
+    references: [
+        "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+        "https://docs.github.com/en/actions/concepts/security/script-injections",
+    ],
+    tags: ["injection", "hygiene"],
+    ruleset: ["strict"],
+} satisfies EsqFlowRule;

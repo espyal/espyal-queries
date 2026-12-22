@@ -1,0 +1,6 @@
+on: issue_comment
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo '${{ toJSON(github.event) }}' > event.json

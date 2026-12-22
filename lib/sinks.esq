@@ -1,11 +1,157 @@
-// Sinks: where a value becomes code or reaches a sensitive place.
+// Sinks (spec §2.3): where a value becomes code or reaches a sensitive place. Each selector returns the flow target
+// `id` and, where the target is not where a reviewer looks, an `anchor` (the finding's primary location, spec §9).
 import type { EsqSelector } from "espyal/query";
-import { node, prop } from "./cypher.esq";
+import { node, prop, strs } from "./cypher.esq";
+import { AGENT, lits } from "./catalogs.esq";
+import { isOutHop } from "./exclusions.esq";
 
-/** A `${{ }}` expression substituted into script text (`run:` of a workflow or composite action) before the shell
- * parses it: an edge `FLOWS_TO {channel: command-text}` into the step's Script. Any shell, parsed or not, because the
- * substitution happens before the shell runs (GitHub Docs, script injections). The Expression is its own anchor: its
- * location is the exact `${{ }}` span. */
+/** K-SHELL-TEXT and K-SHELL-TEXT-Y: a `${{ }}` expression substituted into script text (`run:` of a workflow or
+ * composite action) before the shell parses it: an edge `FLOWS_TO {channel: command-text}` into the step's Script.
+ * Any shell, parsed or not, because the substitution happens before the shell runs (GitHub Docs, script injections).
+ * The Expression is the flow target in both forms (it precedes the bash Interpolation and the Script on every path),
+ * and its own anchor: its location is the exact `${{ }}` span. */
 export const runScriptText: EsqSelector = {
     cypher: `MATCH ${node("e", "Expression")}-[r:FLOWS_TO]->${node("s", "Script")} WHERE ${prop("r", "channel", "command-text")} RETURN DISTINCT e.id AS id`,
 };
+
+/** K-JS-TEXT and K-JS-TEXT-Y: a `${{ }}` expression in the `script` input of `actions/github-script` (any version:
+ * the input is the body of an async function, github-script README), spliced into the JavaScript source before it is
+ * parsed. Not when every JavaScript Interpolation the summary placed for it lands in a comment. */
+export const githubScriptText: EsqSelector = {
+    cypher: `MATCH ${node("e", "Expression")}-[:FLOWS_TO]->${node("a", "Argument")}<-[:DECLARES]-${node("st", "Step")}-[:CALLS_ACTION]->${node("x", "ExternalReference")}
+WHERE lower(a.name) = 'script' AND x.name STARTS WITH 'actions/github-script@'
+  AND NOT (EXISTS { MATCH ${node("i", "Interpolation")} WHERE i.language = 'javascript' AND i.props CONTAINS e.id }
+       AND NOT EXISTS { MATCH ${node("i", "Interpolation")} WHERE i.language = 'javascript' AND i.props CONTAINS e.id AND NOT ${prop("i", "placement", "comment")} })
+RETURN DISTINCT e.id AS id`,
+};
+
+// An argument word of a bash command: `(c)-[:DERIVED_FROM]->(ce)-[a:SON {key: args}]->(w)`, a.idx 0 = the name.
+const argWord = `${node("c", "ShellCommand")}-[:DERIVED_FROM]->(ce:Node)-[a:SON]->${node("w", "Word")}`;
+// An option word that makes a shell read its code from the next operand (`-c`, `-ec`, `-xc` …: bash(1), sh(1)).
+const dashC = `'-[a-zA-Z]*c[a-zA-Z]*'`;
+
+/** K-SHELL-EVAL: the code operand of a command that evaluates shell code (`ShellCommand {evaluates: true}`): any
+ * argument of `eval`, `trap` or `alias`; the operand after `-c` of a shell; the standard input of a shell given no
+ * `-c` (it reads its script from stdin). Bash manual §4.1 (`eval`), bash(1) `-c`. Anchor: the command. Operands after
+ * the code (`bash -c '…' _ "$x"` positional parameters) are data, not code. */
+export const shellEval: EsqSelector = {
+    cypher: [
+        `MATCH ${argWord} WHERE ${prop("c", "evaluates", true)} AND a.key = 'args' AND a.idx >= 1 AND c.name IN ['eval', 'trap', 'alias'] RETURN w.id AS id, c.id AS anchor, c.name AS kind`,
+        `MATCH ${argWord}, (ce)-[b:SON]->${node("o", "Word")}-[:SON]->${node("l", "Lit")} WHERE ${prop("c", "evaluates", true)} AND a.key = 'args' AND b.key = 'args' AND b.idx = a.idx - 1 AND b.idx >= 1 AND l.value =~ ${dashC} RETURN w.id AS id, c.id AS anchor, c.name AS kind`,
+        `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE ${prop("c", "evaluates", true)} AND s.name = 'stdin' AND NOT c.name IN ['eval', 'trap', 'alias'] AND NOT EXISTS { MATCH (c)-[:DERIVED_FROM]->(:Node)-[b:SON]->${node("o", "Word")}-[:SON]->${node("l", "Lit")} WHERE b.key = 'args' AND b.idx >= 1 AND l.value =~ ${dashC} } RETURN s.id AS id, c.id AS anchor, c.name AS kind`,
+    ],
+};
+
+/** K-SOURCED-FILE: a file version that a later command `source`s (`READS` the version), or runs as a script or with
+ * an interpreter (its path, `./` stripped, names the version's file resource in the same job). Anchor: the command. */
+export const sourcedFile: EsqSelector = {
+    cypher: [
+        `MATCH ${node("c", "ShellCommand")}-[:READS]->${node("v", "ResourceVersion")} WHERE ${prop("c", "kind", "source")} RETURN v.id AS id, c.id AS anchor, c.name AS kind`,
+        `MATCH ${node("c", "ShellCommand")}, ${node("j", "Job")}, ${node("res", "RunnerResource")}-[:DECLARES]->${node("v", "ResourceVersion")}
+WHERE (${prop("c", "kind", "script")} OR ${prop("c", "kind", "interpreter")})
+  AND j.file = c.file AND j.startOffset <= c.startOffset AND j.endOffset >= c.endOffset
+  AND ${prop("res", "kind", "file")} AND res.props CONTAINS concat('"scope":"', j.id, '"')
+  AND (c.props CONTAINS concat('"path":"', res.name, '"') OR c.props CONTAINS concat('"path":"./', res.name, '"'))
+RETURN v.id AS id, c.id AS anchor, c.name AS kind`,
+    ],
+};
+
+/** Node.js APIs that compile a string argument as JavaScript (Node.js `vm` docs; ECMAScript `eval`, `Function`). */
+export const JS_CODE_APIS = [
+    "eval",
+    "Function",
+    "vm.runInThisContext",
+    "vm.runInNewContext",
+    "vm.runInContext",
+    "vm.Script",
+    "vm.compileFunction",
+];
+
+/** K-JS-CODE: a call that compiles its argument as JavaScript (`OpaqueCall` of `eval`, `Function`, `vm.*`), or runs
+ * its command string through a shell (`ChildProcess {shell: true}`: `exec`, `execSync`; Node.js `child_process`
+ * docs). The call is its own anchor. Which argument the value fills is checked per finding (exclusions.esq
+ * `xNotCodeArgument`). */
+export const javascriptCode: EsqSelector = {
+    cypher: [
+        `MATCH ${node("k", "OpaqueCall")} WHERE k.name IN ${strs(JS_CODE_APIS)} RETURN k.id AS id, k.name AS kind`,
+        `MATCH ${node("k", "ChildProcess")} WHERE ${prop("k", "shell", true)} RETURN k.id AS id, k.name AS kind`,
+    ],
+};
+
+/** A runner file a `FileWrite` appends to (bash: its `target` RunnerVariable; JavaScript: `base: runner-file`). */
+const runnerFileWrite = (names: string[]) => [
+    `MATCH ${node("f", "FileWrite")}, ${node("rv", "RunnerVariable")} WHERE rv.name IN ${strs(names)} AND f.props CONTAINS concat('"target":"', rv.id, '"') RETURN f.id AS id, rv.name AS kind`,
+    `MATCH ${node("f", "FileWrite")} WHERE f.language = 'javascript' AND ${prop("f", "base", "runner-file")} AND f.name IN ${strs(names)} RETURN f.id AS id, f.name AS kind`,
+];
+
+/** K-ENVFILE: a write to `GITHUB_ENV` or `GITHUB_PATH` (bash redirect or `tee`, `core.exportVariable`,
+ * `core.addPath`, direct `fs` appends). The FileWrite is its own anchor. Row kind: the runner file. */
+export const envFile: EsqSelector = { cypher: runnerFileWrite(["GITHUB_ENV", "GITHUB_PATH"]) };
+
+/** K-OUTFILE: a write to `GITHUB_OUTPUT` (`core.setOutput`, redirects). */
+export const outputFile: EsqSelector = { cypher: runnerFileWrite(["GITHUB_OUTPUT"]) };
+
+// A stream `t` that ends in the job log: a script's own stdout with no consumer (bash `ShellProcess`), or a JavaScript
+// process's stdout with no consumer (a JavaScript action, a github-script body).
+const logEnd = (t: string) =>
+    `NOT EXISTS { MATCH (${t})-[:FLOWS_TO]->(:Node) } AND (EXISTS { MATCH ${node("o", "ShellProcess")}-[:DECLARES]->(${t}) } OR ${t}.language = 'javascript')`;
+// Stream `s` reaches the log through stdout hops only (pipes, function and script returns), or is the log itself.
+const toLog = (s: string) =>
+    `((${logEnd(s)}) OR EXISTS { MATCH (${s})-[:FLOWS_TO*1..6 (hop, n | WHERE hop.props CONTAINS '"via":"STDOUT"')]->${node("t", "StandardStream")} WHERE ${logEnd("t")} })`;
+
+/** K-STDOUT: text printed to stdout that the runner reads as the job log (and parses for `::command::` lines): the
+ * stdout of a bash command whose output no invoker captures (anchor: the command), or a value a JavaScript call prints
+ * (`console.log`, `process.stdout.write`, `core.info`; anchor: the call). */
+export const stdoutLog: EsqSelector = {
+    cypher: [
+        `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE s.name = 'stdout' AND ${toLog("s")} RETURN s.id AS id, c.id AS anchor, c.name AS kind`,
+        `MATCH (x:Node)-[r:FLOWS_TO]->${node("s", "StandardStream")}, (kc:Node)-[a:SON]->(x) WHERE s.language = 'javascript' AND s.name = 'stdout' AND ${prop("r", "via", "STDOUT")} AND a.key = 'arguments' AND ${toLog("s")} RETURN x.id AS id, kc.id AS anchor, 'stdout' AS kind`,
+    ],
+};
+
+/** K-ARG: an argument word of a bash command that runs a separate program (`external`, `script`, `interpreter`), not
+ * the code operand of an evaluating shell. Anchor: the command. Row kind: the program. */
+export const commandArgument: EsqSelector = {
+    cypher: `MATCH ${argWord} WHERE a.key = 'args' AND a.idx >= 1 AND (${prop("c", "kind", "external")} OR ${prop("c", "kind", "script")} OR ${prop("c", "kind", "interpreter")}) AND NOT ${prop("c", "evaluates", true)} RETURN w.id AS id, c.id AS anchor, c.name AS kind`,
+};
+
+/** K-CODE (spec §5.0): every sink where a value becomes code. */
+export const codeSinks: EsqSelector[] = [runScriptText, githubScriptText, shellEval, javascriptCode, sourcedFile];
+
+/** Inputs of a C-AGENT action (an LLM agent with tool access): the `with:` Argument of a step that calls the action
+ * (any ref). The Argument is the anchor (spec §9 `action-input`). Row kind: the action. */
+export const agentInputs: EsqSelector = {
+    cypher: `MATCH ${node("st", "Step")}-[:DECLARES]->${node("a", "Argument")}, (st)-[:CALLS_ACTION]->${node("x", "ExternalReference")}
+WHERE ${prop("a", "kind", "with")} AND split_part(lower(x.name), '@', 1) IN ${lits(AGENT.map((g) => g.action))}
+RETURN a.id AS id, split_part(x.name, '@', 1) AS kind`,
+};
+
+/** U-INJ (spec §2.4): forward ends where an injection rule's value leaves the analysed code; reported as opaque
+ * unknowns, never findings. Without `eval` for `injection/shell-eval` (its sink). `artifact-external` and
+ * `cache-unknown` are backward origins in the engine, not forward ends, so they cannot be listed. */
+export const INJECTION_UNKNOWNS = [
+    "external-input",
+    "action-program",
+    "unsupported-language",
+    "unparsed-script",
+    "unresolved-script",
+    "unsupported-dialect",
+    "unknown-call",
+    "child-process",
+    "unanalysed-reader",
+    "unanalysed-preload",
+    "eval",
+    "dynamic-command",
+] as const;
+
+/** The sinks of `sel` that an output feeds (an OUT-HOP node flows into them within 20 hops), for
+ * `injection/output-to-code`. The traversal stops at the first sink it reaches, so a `${{ }}` that writes an output
+ * (itself a K-SHELL-TEXT sink) would otherwise hide the code that reads the output later. */
+export const outputFed = (sel: EsqSelector): EsqSelector => ({
+    cypher: (Array.isArray(sel.cypher) ? sel.cypher : [sel.cypher]).map((q) =>
+        q.replace(
+            /\sRETURN (DISTINCT )?(\w+)\.id AS id/,
+            (m, _d, v) => ` AND EXISTS { MATCH (oh:Node)-[:FLOWS_TO*1..20]->(${v}) WHERE ${isOutHop("oh")} }${m}`
+        )
+    ),
+});

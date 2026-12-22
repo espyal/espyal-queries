@@ -1,9 +1,9 @@
-// Untrusted inputs: event fields an attacker controls, per event that supplies them, and the gate that keeps a
-// finding only where the workflow is triggered by such an event. Basis: GitHub Docs "Security hardening for GitHub
-// Actions: understanding the risk of script injections" (untrusted input suffixes) and GitHub Security Lab, "Keeping
-// your GitHub Actions and workflows secure Part 2: Untrusted input".
+// Untrusted inputs (spec §2.1): event fields an attacker controls, per event that supplies them, whole event objects,
+// the head-ref runner variable, the event payload read by JavaScript, and GitHub CLI output carrying pull request
+// data. Basis: GitHub Docs "Script injections" (untrusted input suffixes) and GitHub Security Lab, "Keeping your GitHub
+// Actions and workflows secure Part 2: Untrusted input". The event gates over these tables are in exclusions.esq.
 import type { EsqSelector } from "espyal/query";
-import { node, strs } from "./cypher.esq";
+import { node, onPath, prop, strs } from "./cypher.esq";
 
 /** Events by class. UP: an untrusted actor triggers a run with the base repository's privileges. UU: an untrusted
  * actor triggers an unprivileged run (fork pull requests: read-only token, no secrets). */
@@ -36,7 +36,7 @@ export const FIELDS: Field[] = [
         unprivileged: [],
     },
     // Comment and review bodies are written by the commenter, who need not be the PR author: privileged for a
-    // same-repository pull request, whose run gets secrets.
+    // same-repository pull request, whose run gets secrets (spec §1.3, UP-conditional).
     {
         names: ["github.event.comment.body"],
         privileged: ["issue_comment", "pull_request_review_comment", "discussion_comment"],
@@ -74,18 +74,149 @@ export const FIELDS: Field[] = [
     },
 ];
 
-/** Event fields an attacker controls, as the ContextProperty nodes expressions read. Row kind: the field. */
+const uniq = (xs: string[]) => [...new Set(xs)].sort();
+
+/** Whole objects that contain attacker-controlled fields (`github`, `github.event`, `github.event.pull_request`, …),
+ * read as a whole (`toJSON(github.event)`), through a dynamic member (`github.event[x]`), or as the JavaScript event
+ * payload (`context.payload`, the parsed `GITHUB_EVENT_PATH` file: both are `github.event` read by `MODEL`). Each
+ * prefix takes the events of the fields beneath it. */
+export const WHOLE: Field[] = uniq(
+    FIELDS.flatMap((f) =>
+        f.names.flatMap((n) => {
+            const parts = n.split(".");
+            return parts.slice(1, -1).map((_, i) => parts.slice(0, i + 1).join("."));
+        })
+    )
+).map((p) => {
+    const under = FIELDS.filter((f) => f.names.some((n) => n.startsWith(`${p}.`)));
+    return {
+        names: [p],
+        privileged: uniq(under.flatMap((f) => f.privileged)),
+        unprivileged: uniq(under.flatMap((f) => f.unprivileged)),
+    };
+});
+
+/** Source keys that are git ref names (branch names of the head): no ASCII control characters (so no newline) and
+ * no `:` (git-check-ref-format(1)). */
+export const REF_NAMES = [
+    "github.event.pull_request.head.ref",
+    "github.head_ref",
+    "github.event.workflow_run.head_branch",
+    "github.event.workflow_run.pull_requests.*.head.ref",
+];
+
+/** Key of S-CMD sources in the event tables (not a context property). */
+export const COMMAND_OUTPUT = "$command-output";
+
+/** Every source key with its events: fields, whole objects and command output. Source nodes map to a key by
+ * `sourceKey` (exclusions.esq): a context property by its name, `GITHUB_HEAD_REF` as `github.head_ref`, a command's
+ * stdout as `COMMAND_OUTPUT`. */
+export const SOURCE_EVENTS: Field[] = [
+    ...FIELDS,
+    ...WHOLE,
+    // S-CMD: gh prints pull request and issue metadata written by their authors (privileged under UP events only).
+    { names: [COMMAND_OUTPUT], privileged: UP, unprivileged: UU },
+];
+
+/** S-EVT: event fields an attacker controls, as the ContextProperty nodes expressions read. Row kind: the field. */
 export const untrustedEventFields: EsqSelector = {
     cypher: `MATCH ${node("n", "ContextProperty")} WHERE n.name IN ${strs(FIELDS.flatMap((f) => f.names))} RETURN n.id AS id, n.name AS kind`,
 };
 
-/** Exclusion (params $source, $sink): drop a finding whose workflow has no trigger that supplies the source field to
- * a privileged run. A field read in a workflow its events never reach is empty, not attacker text; under fork-only
- * pull request triggers the author already controls the code that runs. Kept where the caller decides the event: a
- * reusable workflow (`workflow_call`) or a location outside a workflow file (a local action). */
-export const privilegedEventGate = `MATCH (src:Node {id: $source}), (s:Node {id: $sink}), ${node("w", "Workflow")}
-WHERE w.file = s.file AND NOT EXISTS {
-    MATCH (w)-[:HAS_TRIGGER]->(t:Node)
-    WHERE t.name = 'workflow_call' OR ${FIELDS.map((f) => `(src.name IN ${strs(f.names)} AND t.name IN ${strs(f.privileged)})`).join(" OR ")}
-}
-RETURN w.id AS id`;
+/** S-EVT whole objects and S-PAYLOAD-JS: a ContextProperty naming an object that contains attacker-controlled
+ * fields. Its flows are whole-object reads (`toJSON`), dynamic members and the JavaScript payload's member reads. */
+export const untrustedEventObjects: EsqSelector = {
+    cypher: `MATCH ${node("n", "ContextProperty")} WHERE n.name IN ${strs(WHOLE.flatMap((f) => f.names))} RETURN n.id AS id, n.name AS kind`,
+};
+
+/** S-HEADREF-ENV: the runner variable `GITHUB_HEAD_REF` (the pull request's head branch, as `github.head_ref`), read
+ * in bash or bound into a JavaScript process; a JavaScript `process.env.GITHUB_HEAD_REF` that no runner variable feeds
+ * (a JavaScript action's own environment) is its own source. Espyal does not link RunnerVariable to ContextProperty
+ * (yaml-bash-binding), so this source is listed separately. */
+export const headRefEnvironment: EsqSelector = {
+    cypher: [
+        `MATCH ${node("n", "RunnerVariable")} WHERE n.name = 'GITHUB_HEAD_REF' RETURN n.id AS id, 'GITHUB_HEAD_REF' AS kind`,
+        `MATCH ${node("n", "EnvironmentEntry")} WHERE n.language = 'javascript' AND n.name = 'GITHUB_HEAD_REF' AND NOT EXISTS { MATCH ${node("r", "RunnerVariable")}-[:FLOWS_TO]->(n) } RETURN n.id AS id, 'GITHUB_HEAD_REF' AS kind`,
+    ],
+};
+
+/** GitHub CLI invocations that print pull request or issue metadata and file names (GitHub CLI manual: `gh pr view`,
+ * `gh pr diff`, `gh pr list`, `gh issue view`, `gh api`), as regular expressions over the `args` prop. */
+const GH_DATA = ['"args":\\["pr","(view|diff|list)"', '"args":\\["issue","view"', '"args":\\["api"'];
+
+/** S-CMD (gh form): the stdout of a `gh` command that prints pull request or issue data. An opaque command-output
+ * origin: nothing flows into it, so it is a start node only. The `git log`/`git diff` form needs an untrusted-checkout
+ * destination (S-CO) and is not here. */
+export const pullRequestCommandOutput: EsqSelector = {
+    cypher: `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE c.name = 'gh' AND s.name = 'stdout' AND (${GH_DATA.map((r) => `regexp_matches(c.props, '${r.replace(/\\/g, "\\\\")}')`).join(" OR ")}) RETURN s.id AS id, 'gh output' AS kind`,
+};
+
+/** U (spec §5.0) as far as this module defines it: S-EVT (fields and whole objects, S-PAYLOAD-JS), S-HEADREF-ENV,
+ * S-CMD (gh). Gap: the resource sources S-CO, S-ART, S-CACHE belong to checkout.esq / resources.esq, which do not
+ * exist yet. */
+export const untrustedInputs: EsqSelector[] = [
+    untrustedEventFields,
+    untrustedEventObjects,
+    headRefEnvironment,
+    pullRequestCommandOutput,
+];
+
+/** S-INPUT (spec §2.1), sources only of `injection/low-trust-input`: `workflow_dispatch` inputs and
+ * `github.event.inputs.*` (need write access to supply), `repository_dispatch` `client_payload.*`, and inputs of
+ * reusable workflows and composite actions read inside the definition (a caller outside the repository, or one this
+ * trace does not enter, supplies them). Row kind: the input class. */
+export const lowTrustInputs: EsqSelector = {
+    cypher: [
+        `MATCH ${node("n", "Input")} WHERE ${prop("n", "kind", "input")} RETURN n.id AS id, CASE WHEN ${prop("n", "trigger", "workflow_dispatch")} THEN 'workflow_dispatch input' WHEN ${prop("n", "trigger", "workflow_call")} THEN 'workflow_call input' ELSE 'action input' END AS kind`,
+        `MATCH ${node("n", "ContextProperty")} WHERE n.name STARTS WITH 'github.event.inputs.' OR n.name STARTS WITH 'github.event.client_payload' RETURN n.id AS id, n.name AS kind`,
+    ],
+};
+
+/** The source's key in SOURCE_EVENTS, over the variable `src` ('' for a source the tables do not cover). */
+export const sourceKey = `CASE WHEN src.type = 'ContextProperty' THEN src.name WHEN src.name = 'GITHUB_HEAD_REF' THEN 'github.head_ref' WHEN src.type = 'StandardStream' THEN '${COMMAND_OUTPUT}' ELSE '' END`;
+
+/** Trigger `t` supplies the source key `k` (a Cypher variable), counting the events `which` selects. */
+const supplies = (which: (f: Field) => string[]) =>
+    `(${SOURCE_EVENTS.filter((f) => which(f).length)
+        .map((f) => `(k IN ${strs(f.names)} AND t.name IN ${strs(which(f))})`)
+        .join(" OR ")})`;
+const anyEvent = (f: Field) => [...f.privileged, ...f.unprivileged];
+
+/** Workflows that decide the events of a finding (variable `w`): those whose file holds a node of the witness path
+ * (the source was read there), or that invoke the sink's local action, reusable workflow or script directly. A
+ * finding with none (a definition reached only from outside the repository) is never gated. */
+const deciding = `(${onPath("p.file = w.file")} OR EXISTS { MATCH (c:Node)-[:CALLS_ACTION|CALLS_WORKFLOW]->(d:Node), (s:Node {id: $sink}) WHERE c.file = w.file AND d.file = s.file } OR EXISTS { MATCH ${node("c", "ShellCommand")}-[:CALLS_SCRIPT]->(f:Node), (s:Node {id: $sink}) WHERE c.file = w.file AND f.name = s.file })`;
+
+/** The condition (over `src`, `k`) that the source has a key, some deciding workflow exists, `extra` holds, and no
+ * deciding workflow has a trigger that supplies the key under `which` (or `workflow_call`, whose caller decides). */
+const ungated = (which: (f: Field) => string[], extra = "true") =>
+    `k IN ${strs(SOURCE_EVENTS.flatMap((f) => f.names))}
+  AND EXISTS { MATCH ${node("w", "Workflow")} WHERE ${deciding} }
+  AND ${extra}
+  AND NOT EXISTS { MATCH ${node("w", "Workflow")}-[:HAS_TRIGGER]->(t:Node) WHERE ${deciding} AND (t.name = 'workflow_call' OR ${supplies(which)}) }`;
+/** An annotation query (params $source, $sink, $path) returning a row when `cond` holds. */
+const gate = (cond: string) => `MATCH (src:Node {id: $source})
+WITH src, ${sourceKey} AS k
+WHERE ${cond}
+RETURN src.id AS id`;
+const uuOnly = ungated(
+    (f) => f.privileged,
+    `EXISTS { MATCH ${node("w", "Workflow")}-[:HAS_TRIGGER]->(t:Node) WHERE ${deciding} AND ${supplies((f) => f.unprivileged)} }`
+);
+
+/** X-EVENT-GATE (spec §5.0): drop a finding whose deciding workflows have no trigger that supplies the source at all.
+ * A field read in a workflow its events never reach is empty, not attacker text ([GH-EV]). */
+export const eventGate = gate(ungated(anyEvent));
+
+/** X-UU-ONLY (spec §1.3, default rule set): drop a finding whose deciding workflows supply the source only through
+ * fork pull request events (pull_request, pull_request_review, pull_request_review_comment for PR-author fields): the
+ * run executes the pull request's own workflow file with a read-only token and no secrets, so the injection gives the
+ * author nothing they lack (GitHub Security Lab, "Preventing pwn requests"; decision Q6). */
+export const unprivilegedOnlyGate = gate(uuOnly);
+
+/** The complement of X-UU-ONLY, for the strict-only rule that reports exactly what X-UU-ONLY drops. */
+export const notUnprivilegedOnly = gate(`NOT (${uuOnly})`);
+
+/** X-EVENT-GATE and X-UU-ONLY in one query: drop unless a deciding workflow supplies the source to a privileged run.
+ * Kept for existing callers; rules list eventGate and unprivilegedOnlyGate (exclusions.esq) instead. */
+export const privilegedEventGate = gate(ungated((f) => f.privileged));

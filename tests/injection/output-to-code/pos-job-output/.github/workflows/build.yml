@@ -1,0 +1,14 @@
+on: pull_request_target
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      branch: ${{ steps.b.outputs.branch }}
+    steps:
+      - id: b
+        run: echo "branch=${{ github.head_ref }}" >> "$GITHUB_OUTPUT"
+  build:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./build.sh "${{ needs.meta.outputs.branch }}"

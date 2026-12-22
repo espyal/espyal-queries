@@ -1,0 +1,8 @@
+on: issue_comment
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          BODY: ${{ github.event.comment.body }}
+        run: ./scripts/label "$BODY"

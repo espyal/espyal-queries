@@ -1,0 +1,6 @@
+on: issues
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "is-bug=${{ contains(github.event.issue.title, 'bug') }}" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,6 @@
+on: pull_request_target
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Preview of $GITHUB_HEAD_REF"

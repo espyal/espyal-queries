@@ -1,0 +1,44 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, stdoutLog } from "../../lib/sinks.esq";
+import { stopCommands } from "../../lib/barriers.esq";
+import { iGuard } from "../../lib/interceptors.esq";
+import { xEventGate, xRefNameLine, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/workflow-command",
+    kind: "flow",
+    name: "Untrusted text printed to the job log can inject workflow commands",
+    message: "An attacker-controlled value is printed to stdout, where the runner parses ::command:: lines",
+    description:
+        "The runner reads every stdout line of a step that starts with :: as a workflow command (::add-mask::, ::set-output::, ::stop-commands::, ::error:: …). An attacker-controllable value printed by echo, printf, cat or console.log without ::stop-commands:: can forge such a line, for example to mask log text or set step outputs that later steps read.",
+    invariant: "Attacker-controlled data never becomes an instruction to the runner.",
+    severity: "medium",
+    cwe: ["CWE-117", "CWE-150", "CWE-74"],
+    taxonomy: ["T-INJ-06"],
+    context:
+        "Workflows triggered by an event that supplies the value to a privileged run; reusable workflows and local actions, whose caller decides the event.",
+    requires: {
+        nodeTypes: ["StandardStream", "ShellCommand", "ShellProcess", "CallExpression"],
+        relationships: ["FLOWS_TO", "DECLARES", "SON", "HAS_TRIGGER"],
+    },
+    sources: untrustedInputs,
+    sinks: stdoutLog,
+    interceptors: [stopCommands, iGuard],
+    exclusions: [xEventGate, xUnprivilegedOnly, xRefNameLine],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "The position of the value in the printed line is not modelled: a value after a fixed prefix forges a command only if it contains a newline, which is not checked.",
+        "Git ref names (head.ref, head_ref, GITHUB_HEAD_REF, workflow_run.head_branch) are not reported: they contain no newline or colon.",
+        "Output of external programs that print their arguments is not followed (external-command).",
+    ],
+    remediation:
+        "Do not print untrusted text, or surround it with ::stop-commands::<token> and ::<token>:: using a random token (TOKEN=$(uuidgen)).",
+    references: [
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#stopping-and-starting-workflow-commands",
+        "https://cwe.mitre.org/data/definitions/117.html",
+    ],
+    tags: ["injection", "workflow-commands"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

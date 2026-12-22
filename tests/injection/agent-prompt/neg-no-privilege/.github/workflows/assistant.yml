@@ -1,0 +1,12 @@
+on:
+  issues:
+    types: [opened]
+permissions:
+  contents: read
+jobs:
+  triage:
+    runs-on: self-hosted
+    steps:
+      - uses: openai/codex-action@v1
+        with:
+          prompt: Summarise ${{ github.event.issue.body }}

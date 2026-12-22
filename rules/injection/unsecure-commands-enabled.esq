@@ -1,0 +1,31 @@
+import type { EsqGraphRule } from "espyal/query";
+import { node } from "../../lib/cypher.esq";
+
+export default {
+    id: "injection/unsecure-commands-enabled",
+    kind: "graph",
+    name: "Deprecated set-env/add-path workflow commands re-enabled",
+    message: "ACTIONS_ALLOW_UNSECURE_COMMANDS is enabled; any printed text can set environment variables and PATH",
+    description:
+        "An env: entry ACTIONS_ALLOW_UNSECURE_COMMANDS at workflow, job or step level whose value is true (any case) or an expression re-enables the ::set-env:: and ::add-path:: workflow commands, which GitHub disabled because any text a step prints (a pull request title, a log line of a tool) can then change the environment and PATH of later steps.",
+    invariant: "Attacker-controlled data never becomes an instruction to the runner.",
+    severity: "high",
+    cwe: ["CWE-74", "CWE-454"],
+    taxonomy: ["T-INJ-06"],
+    context: "Any workflow or composite action, whatever its triggers.",
+    requires: { nodeTypes: ["EnvVar", "Pair", "Scalar"], relationships: ["DERIVED_FROM", "HAS_VALUE"] },
+    match: {
+        cypher: `MATCH ${node("e", "EnvVar")}-[:DERIVED_FROM]->(p:Node)-[:HAS_VALUE]->(v:Node) WHERE e.name = 'ACTIONS_ALLOW_UNSECURE_COMMANDS' AND (lower(v.value) = 'true' OR v.value CONTAINS '\${{') RETURN e.id AS id, CASE WHEN v.value CONTAINS '\${{' THEN 'possible' ELSE 'definite' END AS certainty, [v.id] AS evidence`,
+    },
+    limitations: [
+        "Whether a given runner version still honours the variable is not checked.",
+        "An expression value is reported as possible: its value at run time is not computed.",
+    ],
+    remediation: "Remove ACTIONS_ALLOW_UNSECURE_COMMANDS and write to $GITHUB_ENV / $GITHUB_PATH instead.",
+    references: [
+        "https://github.blog/changelog/2020-10-01-github-actions-deprecating-set-env-and-add-path-commands/",
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands",
+    ],
+    tags: ["injection", "workflow-commands"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;

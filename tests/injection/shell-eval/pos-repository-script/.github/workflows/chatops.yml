@@ -1,0 +1,9 @@
+on: issue_comment
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          COMMAND: ${{ github.event.comment.body }}
+        run: bash scripts/dispatch.sh "$COMMAND"

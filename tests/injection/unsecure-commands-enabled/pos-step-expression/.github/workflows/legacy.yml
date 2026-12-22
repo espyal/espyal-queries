@@ -1,0 +1,8 @@
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          ACTIONS_ALLOW_UNSECURE_COMMANDS: ${{ vars.LEGACY_COMMANDS }}
+        run: ./build.sh

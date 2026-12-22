@@ -1,0 +1,10 @@
+on:
+  push:
+    branches: [main]
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record the change
+        run: |
+          echo "Change: ${{ github.event.head_commit.message }}" >> notes.md

@@ -1,0 +1,12 @@
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - id: meta
+        env:
+          TITLE: ${{ github.event.issue.title }}
+        run: echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+      - env:
+          TITLE: ${{ steps.meta.outputs.title }}
+        run: echo "Triaging $TITLE"

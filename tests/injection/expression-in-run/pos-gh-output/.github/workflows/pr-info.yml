@@ -1,0 +1,8 @@
+on: issue_comment
+jobs:
+  info:
+    runs-on: ubuntu-latest
+    steps:
+      - id: pr
+        run: echo "TITLE=$(gh pr view 1 --json title -q .title)" >> "$GITHUB_ENV"
+      - run: echo "${{ env.TITLE }}"

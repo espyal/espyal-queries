@@ -1,0 +1,12 @@
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: string
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TARGET: ${{ inputs.target }}
+        run: ./deploy.sh "$TARGET"

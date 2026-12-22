@@ -1,0 +1,10 @@
+on: issue_comment
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const expr = context.payload.comment.body.slice(5);
+            core.info(String(eval(expr)));

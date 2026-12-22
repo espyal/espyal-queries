@@ -1,0 +1,56 @@
+// Shared exclusions (spec §5.0): annotation queries (params $source, $sink, $path) whose any row drops a finding.
+import { node, onPath, pathEdge, prop, strs } from "./cypher.esq";
+import { OPTPROG } from "./catalogs.esq";
+import { effectivePermission, grantsWrite, inside, onlyUnprivileged, unknownDefault } from "./contexts.esq";
+import { REF_NAMES, eventGate, notUnprivilegedOnly, sourceKey, unprivilegedOnlyGate } from "./sources.esq";
+
+/** X-EVENT-GATE: the deciding workflows have no trigger that supplies the source (sources.esq). */
+export const xEventGate = eventGate;
+
+/** X-UU-ONLY (default rule set only): the source reaches the run only through fork pull request events
+ * (sources.esq). Rules in `strict` cannot switch it off per rule set; the strict-only rule
+ * `injection/fork-pull-request-input` reports exactly these findings instead (`xNotUnprivilegedOnly`). */
+export const xUnprivilegedOnly = unprivilegedOnlyGate;
+
+/** The complement of X-UU-ONLY (for the strict-only rule). */
+export const xNotUnprivilegedOnly = notUnprivilegedOnly;
+
+/** OUT-HOP (spec §5.0): node `p` is a step, job or workflow output — a YAML `CallOutput` or `Output`, an external
+ * action's output identity, or a version of a runner `output` resource (GITHUB_OUTPUT, `core.setOutput`). */
+export const isOutHop = (p: string): string =>
+    `((${p}.type IN ['CallOutput', 'Output'] AND ${p}.language = 'github-actions') OR (${p}.type = 'ExternalReference' AND ${prop(p, "kind", "output")}) OR (${p}.type = 'ResourceVersion' AND EXISTS { MATCH ${node("res", "RunnerResource")}-[:DECLARES]->(${p}) WHERE ${prop("res", "kind", "output")} }))`;
+const outHop = isOutHop("p");
+
+/** X-OUTPUT-HOP: the path crosses an output (the finding belongs to `injection/output-to-code`). */
+export const xOutputHop = `MATCH (p:Node) WHERE p.id IN $path AND ${outHop} RETURN p.id AS id`;
+
+/** The inverse, for `injection/output-to-code`: drop a finding whose path crosses no output. */
+export const xNoOutputHop = `MATCH (src:Node {id: $source}) WHERE NOT ${onPath(outHop)} RETURN src.id AS id`;
+
+/** X-REFNAME-LINE: the source is a git ref name, which contains no newline and no `:` (git-check-ref-format(1):
+ * no ASCII control characters, no colon), so it can neither start a `::command::` line nor a new record. Only for
+ * sinks that need one of them (workflow commands, line-format records). */
+export const xRefNameLine = `MATCH (src:Node {id: $source}) WITH src, ${sourceKey} AS k WHERE k IN ${strs(REF_NAMES)} RETURN src.id AS id`;
+
+/** For K-JS-CODE sinks (sinks.esq `javascriptCode`): drop a finding whose value does not fill a code argument of the call (an options
+ * object, the receiver): any argument of a compiling call, the first (the command line) of a child process. */
+export const xNotCodeArgument = `MATCH (k:Node {id: $sink})-[:DERIVED_FROM]->(kc:Node)
+WHERE k.type IN ['OpaqueCall', 'ChildProcess']
+  AND NOT EXISTS { MATCH (kc)-[a:SON]->(x:Node) WHERE a.key = 'arguments' AND x.id IN $path AND (k.type <> 'ChildProcess' OR a.idx = 0) }
+RETURN k.id AS id`;
+
+/** For `injection/argument`: drop a finding of neither form, i.e. the value is not split into several words (form a,
+ * `split: true` on a path edge: GNU Bash manual §3.5.7) and the program is not one whose options turn a leading `-`
+ * into behaviour (form b, C-OPTPROG). */
+export const xNotArgumentForm = `MATCH (w:Node {id: $sink})<-[:SON]-(:Node)<-[:DERIVED_FROM]-${node("c", "ShellCommand")}
+WHERE NOT ${pathEdge(prop("r", "split", true))} AND NOT c.name IN ${strs(OPTPROG.map((p) => p.name))}
+RETURN c.id AS id`;
+
+/** For `injection/agent-prompt`: drop a finding whose job has no privilege to misuse (spec §1.2): every trigger is a
+ * fork pull request event (read-only token, no secrets), or the effective permissions are declared and grant no
+ * write scope (id-token included) and the job reads no secret other than GITHUB_TOKEN. */
+export const xNoPrivilege = `MATCH (s:Node {id: $sink}), ${node("j", "Job")}
+WHERE ${inside("s", "j")} AND (${onlyUnprivileged("j")} OR (NOT (${unknownDefault("j")})
+  AND NOT EXISTS { ${effectivePermission("j", "pp").replace(" WHERE ", " WHERE (")}) AND ${grantsWrite("pp")} }
+  AND NOT EXISTS { MATCH ${node("e", "Expression")}-[:READS]->(sec:Node) WHERE ${inside("e", "j")} AND ((sec.type = 'Secret' AND sec.name <> 'GITHUB_TOKEN') OR (sec.type = 'Input' AND ${prop("sec", "kind", "secret")})) }))
+RETURN j.id AS id`;

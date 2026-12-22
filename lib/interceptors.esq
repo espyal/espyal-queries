@@ -1,0 +1,54 @@
+// Shared interceptors (spec §5.0): annotation queries run per finding (params $source, $sink, $path) that return
+// `id, kind, text[, barrier]`. A row without `barrier` is a guard: the engine lowers the finding's confidence one level
+// per distinct row (run.ts), so only I-GUARD and I-GATE are attached to rules. I-QUOTING, I-TRANSFORM and
+// I-OUTPUTS-USED are explanations in the spec, not guards; the engine has no annotation kind that leaves confidence
+// unchanged, so they are exported for reports and tools but attached to no rule (the same facts are in the finding's
+// path: Interpolation props, transform edges).
+import { node, onPath, prop, strs } from "./cypher.esq";
+import { ACTOR_FIELDS, ASSOCIATION_FIELDS, AUTHOR_FIELD } from "./catalogs.esq";
+import { approvalGates, inside } from "./contexts.esq";
+
+/** Jobs and steps (variable `x`) whose conditions guard the finding: the step and job around the sink, and every job
+ * holding a node of the witness path (a calling job of a composite action or reusable workflow, the producing job of
+ * an output). */
+const guarding = (x: string, types: string[]) =>
+    `MATCH (s:Node {id: $sink}), (${x}:Node) WHERE ${x}.type IN ${strs(types)} AND ((${inside("s", x)}) OR (${x}.type = 'Job' AND ${onPath(inside("p", x))}))`;
+
+/** Identity checks in an `if:` (C-ACTOR fields, the commenter's association, the pull request author, same-repository
+ * checks): they restrict who triggers the run, but actor checks are spoofable and none is a barrier (GitHub Security
+ * Lab Part 4: "Relying solely on actor checks … is ineffective"). */
+export const GUARD_FIELDS = [
+    ...ACTOR_FIELDS,
+    ...ASSOCIATION_FIELDS,
+    AUTHOR_FIELD,
+    "github.event.pull_request.head.repo.full_name",
+    "github.event.pull_request.head.repo.fork",
+    "github.repository",
+];
+
+/** I-GUARD (guard): a condition on the sink's step or job, or a job on the path, that checks an identity. */
+export const iGuard = `${guarding("x", ["Step", "Job"])}
+MATCH (x)-[:HAS_CONDITION]->${node("g", "Condition")}
+WHERE EXISTS { MATCH ${node("ge", "Expression")}-[:READS]->${node("gp", "ContextProperty")} WHERE ${inside("ge", "g")} AND gp.name IN ${strs(GUARD_FIELDS)} }
+RETURN DISTINCT g.id AS id, 'guard' AS kind, concat('if: ', g.value) AS text`;
+
+/** I-GATE (guard): an approval gate of a job around the sink or on the path (contexts.esq approvalGates: a job
+ * `environment:`, a `labeled` type filter, an `if:` on a label, review state or command word). The settings that make
+ * it a real gate are not visible (Q13). */
+export const iGate: string[] = approvalGates("j").map(
+    (q) =>
+        `${guarding("j", ["Job"])} WITH DISTINCT j ${q.match} RETURN DISTINCT g.id AS id, 'gate' AS kind, ${q.text} AS text`
+);
+
+/** I-GUARD and I-GATE: the interceptors every injection rule lists. */
+export const guards: string[] = [iGuard, ...iGate];
+
+/** I-QUOTING (explanation, not attached): how a `${{ }}` lands in the script (quoting, context, breakout). */
+export const iQuoting = `MATCH (i:Node) WHERE i.id IN $path AND i.type = 'Interpolation' RETURN i.id AS id, 'quoting' AS kind, i.props AS text`;
+
+/** I-TRANSFORM (explanation, not attached): transform and unknown edges on the path, with their function. */
+export const iTransform = `MATCH (a:Node)-[r:FLOWS_TO]->(b:Node) WHERE a.id IN $path AND b.id IN $path AND (${prop("r", "kind", "transform")} OR ${prop("r", "kind", "unknown")}) RETURN b.id AS id, 'transform' AS kind, r.props AS text`;
+
+/** I-OUTPUTS-USED (explanation, not attached): outputs of the sink's step that later expressions read (the runner
+ * still processes `::set-output::`, so a forged one reaches them). */
+export const iOutputsUsed = `MATCH (s:Node {id: $sink}), ${node("st", "Step")}-[:DECLARES]->${node("o", "CallOutput")} WHERE ${inside("s", "st")} AND EXISTS { MATCH (o)-[:FLOWS_TO]->(:Node) } RETURN o.id AS id, 'output' AS kind, concat('output ', o.name, ' is read later') AS text`;

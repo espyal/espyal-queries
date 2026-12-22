@@ -1,0 +1,12 @@
+on: issues
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          BODY: ${{ github.event.issue.body }}
+        with:
+          script: |
+            const body = process.env.BODY;
+            core.info(body.length);

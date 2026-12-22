@@ -1,0 +1,46 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, javascriptCode } from "../../lib/sinks.esq";
+import { predicateCut } from "../../lib/barriers.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xEventGate, xNotCodeArgument, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/javascript-code",
+    kind: "flow",
+    name: "Untrusted data evaluated as JavaScript or run through a shell from JavaScript",
+    message: "An attacker-controlled value reaches eval, Function, vm or a child_process call that runs a shell",
+    description:
+        "In repository JavaScript, local JavaScript actions or github-script bodies, an attacker-controllable value (an event field, the event payload, an action input bound to one) reaches the code argument of eval, Function or a vm compile function, or the command line of child_process.exec/execSync, which runs it through a shell.",
+    invariant: "Attacker-controlled data never becomes part of the code a privileged run executes.",
+    severity: "high",
+    cwe: ["CWE-94", "CWE-95", "CWE-78"],
+    taxonomy: ["T-INJ-02"],
+    context:
+        "Workflows triggered by an event that supplies the value to a privileged run; JavaScript actions and scripts, whose caller decides the event.",
+    requires: {
+        nodeTypes: ["OpaqueCall", "ChildProcess", "CallExpression", "ContextProperty", "EnvironmentEntry"],
+        relationships: ["FLOWS_TO", "DERIVED_FROM", "SON", "CALLS", "HAS_TRIGGER"],
+    },
+    sources: untrustedInputs,
+    sinks: javascriptCode,
+    barriers: [predicateCut],
+    interceptors: guards,
+    exclusions: [xEventGate, xUnprivilegedOnly, xNotCodeArgument],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "child_process.spawn/execFile without a shell end as child-process (an unknown): argument injection is not judged in JavaScript; a shell: true option is not recognised.",
+        "Module loads of computed specifiers end as unknown-call.",
+        "The event payload counts as a source whatever member is read from it.",
+    ],
+    remediation:
+        "Never evaluate data. Use execFile or spawn without shell and with an argument array, and validate values against a strict pattern.",
+    references: [
+        "https://nodejs.org/api/vm.html",
+        "https://nodejs.org/api/child_process.html#spawning-bat-and-cmd-files-on-windows",
+        "https://cwe.mitre.org/data/definitions/95.html",
+    ],
+    tags: ["injection", "javascript"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

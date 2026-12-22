@@ -1,0 +1,54 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, codeSinks, outputFed } from "../../lib/sinks.esq";
+import { textBarriers } from "../../lib/barriers.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xEventGate, xNoOutputHop, xNotCodeArgument, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/output-to-code",
+    kind: "flow",
+    name: "Untrusted data carried by a step, job or workflow output into code",
+    message: "An attacker-controlled value recorded in an output is later expanded or evaluated as code here",
+    description:
+        "An attacker-controllable value is recorded in an output (GITHUB_OUTPUT, core.setOutput, an action or reusable-workflow output, a job output) and later reaches a code sink through steps.*.outputs or needs.*.outputs: a ${{ }} in run: or github-script, eval or sh -c, a JavaScript eval or shell child process, or a file that is sourced or executed.",
+    invariant: "Attacker-controlled data never becomes part of the code a privileged run executes.",
+    severity: "high",
+    cwe: ["CWE-94", "CWE-78"],
+    taxonomy: ["T-INJ-04"],
+    context:
+        "As injection/expression-in-run: the source's event must reach a privileged run, or a caller decides the event.",
+    requires: {
+        nodeTypes: [
+            "CallOutput",
+            "Output",
+            "ResourceVersion",
+            "RunnerResource",
+            "Expression",
+            "Script",
+            "ShellCommand",
+        ],
+        relationships: ["FLOWS_TO", "BINDS_OUTPUT", "WRITES", "READS", "DECLARES", "HAS_TRIGGER"],
+    },
+    sources: untrustedInputs,
+    sinks: codeSinks.map(outputFed),
+    barriers: textBarriers,
+    interceptors: guards,
+    exclusions: [xEventGate, xUnprivilegedOnly, xNoOutputHop, xNotCodeArgument],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "Outputs written by unanalysed programs or external actions without a summary are opaque origins, not sources.",
+        "The toolkit's random delimiter (core.setOutput) keeps the value inside its one output but does not make it safe code, so it is no barrier here.",
+        "Artifact, cache and untrusted-checkout file contents are not sources of this rule yet.",
+    ],
+    remediation:
+        "Pass outputs to scripts through env: and use the variable quoted; validate the value's format where the output is produced.",
+    references: [
+        "https://docs.github.com/en/actions/concepts/security/script-injections",
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands",
+    ],
+    tags: ["injection", "outputs"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

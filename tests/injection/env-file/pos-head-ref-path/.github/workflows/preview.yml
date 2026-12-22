@@ -1,0 +1,6 @@
+on: pull_request_target
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$GITHUB_HEAD_REF/bin" >> "$GITHUB_PATH"

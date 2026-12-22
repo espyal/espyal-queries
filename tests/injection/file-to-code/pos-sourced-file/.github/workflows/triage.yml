@@ -1,0 +1,11 @@
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          echo "ISSUE_TITLE=\"$TITLE\"" > issue.env
+          source issue.env
+          echo "$ISSUE_TITLE"

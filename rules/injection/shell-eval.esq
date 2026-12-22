@@ -1,0 +1,47 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, shellEval } from "../../lib/sinks.esq";
+import { textBarriers } from "../../lib/barriers.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xEventGate, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/shell-eval",
+    kind: "flow",
+    name: "Untrusted data evaluated as shell code",
+    message:
+        "An attacker-controlled value reaches code evaluated by eval, sh -c or a shell reading its script from stdin",
+    description:
+        "An attacker-controllable value reaches the code operand of a command that evaluates shell code (eval, trap, alias, the operand after -c of bash or sh, the standard input of a shell started without -c), in an inline script or a repository shell file. This holds also when the value is passed through env:, which stops ${{ }} text injection but not evaluation.",
+    invariant: "Attacker-controlled data never becomes part of the code a privileged run executes.",
+    severity: "high",
+    cwe: ["CWE-78", "CWE-95"],
+    taxonomy: ["T-INJ-01", "T-INJ-02"],
+    context:
+        "Workflows triggered by an event that supplies the value to a privileged run; reusable workflows, local actions and repository scripts, whose caller decides the event.",
+    requires: {
+        nodeTypes: ["ShellCommand", "Word", "Lit", "StandardStream"],
+        relationships: ["FLOWS_TO", "SON", "DERIVED_FROM", "DECLARES", "CALLS_SCRIPT", "HAS_TRIGGER"],
+    },
+    sources: untrustedInputs,
+    sinks: shellEval,
+    barriers: textBarriers,
+    interceptors: guards,
+    exclusions: [xEventGate, xUnprivilegedOnly],
+    unknowns: INJECTION_UNKNOWNS.filter((k) => k !== "eval"),
+    accept: "possible",
+    limitations: [
+        "A quoted operand of eval is still code; operands after the -c script (its positional parameters) are not code and are not reported.",
+        "Commands whose name is computed end as dynamic-command (an unknown).",
+        "Artifact, cache and untrusted-checkout file contents are not sources of this rule yet.",
+    ],
+    remediation:
+        'Do not evaluate data. Pass the value as an argument after -- (bash -c \'cmd -- "$1"\' _ "$VALUE") or through a file read as data.',
+    references: [
+        "https://www.gnu.org/software/bash/manual/bash.html#index-eval",
+        "https://docs.github.com/en/actions/reference/security/secure-use#good-practices-for-mitigating-script-injection-attacks",
+        "https://cwe.mitre.org/data/definitions/95.html",
+    ],
+    tags: ["injection", "shell"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

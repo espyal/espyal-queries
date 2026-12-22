@@ -1,0 +1,6 @@
+on: pull_request_target
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Linting ${{ github.event.pull_request.title }}"

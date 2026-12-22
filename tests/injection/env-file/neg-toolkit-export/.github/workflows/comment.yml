@@ -1,0 +1,9 @@
+on: issue_comment
+jobs:
+  store:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            core.exportVariable("COMMENT", context.payload.comment.body);

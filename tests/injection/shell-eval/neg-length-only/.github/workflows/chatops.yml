@@ -1,0 +1,8 @@
+on: issue_comment
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          COMMAND: ${{ github.event.comment.body }}
+        run: eval "echo comment length ${#COMMAND}"

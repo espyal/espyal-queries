@@ -1,0 +1,47 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS, agentInputs } from "../../lib/sinks.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xEventGate, xNoPrivilege } from "../../lib/exclusions.esq";
+
+export default {
+    id: "injection/agent-prompt",
+    kind: "flow",
+    name: "Untrusted input reaches an AI agent with tool access",
+    message:
+        "An attacker-controlled value reaches an input of an AI agent action that runs with tools and this job's credentials",
+    description:
+        "An attacker-controllable value (an issue or comment body, a pull request title, …) reaches an input of an action that runs an LLM agent with tool, shell or file access (catalog C-AGENT), in a job that holds a write token, secrets or OIDC. Text in the input can instruct the agent (prompt injection) to use those tools and credentials.",
+    invariant: "Attacker-controlled data never directs an agent that holds a privileged job's credentials.",
+    severity: "medium",
+    cwe: ["CWE-1427", "CWE-77"],
+    taxonomy: ["T-INJ-07"],
+    context:
+        "Workflows triggered by an event that supplies the value to a privileged run, in a job whose token can write or that reads secrets or requests OIDC tokens (undeclared permissions count, the repository default may be write).",
+    requires: {
+        nodeTypes: ["Step", "Argument", "ExternalReference", "Job", "Permission", "Secret"],
+        relationships: ["CALLS_ACTION", "DECLARES", "BINDS_INPUT", "FLOWS_TO", "HAS_PERMISSION", "READS"],
+    },
+    sources: untrustedInputs,
+    sinks: agentInputs,
+    interceptors: guards,
+    exclusions: [xEventGate, xNoPrivilege],
+    unknowns: INJECTION_UNKNOWNS.filter((k) => k !== "external-input"),
+    accept: "possible",
+    limitations: [
+        "What the agent does with the text and which tools it is allowed are not modelled (its configuration inputs are not read).",
+        "Agent configuration loaded from an untrusted checkout is reported by the untrusted-checkout rules only.",
+        "Only the actions of catalog C-AGENT are known agents.",
+    ],
+    remediation:
+        "Do not give agents untrusted text in privileged jobs: run them on trusted triggers, with a read-only token, no secrets beyond the model key, and the narrowest tool allow-list.",
+    references: [
+        "https://genai.owasp.org/llmrisk/llm01-prompt-injection/",
+        "https://cwe.mitre.org/data/definitions/1427.html",
+        "https://github.com/anthropics/claude-code-action",
+        "https://github.com/openai/codex-action",
+        "https://github.com/google-github-actions/run-gemini-cli",
+    ],
+    tags: ["injection", "ai-agent"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;

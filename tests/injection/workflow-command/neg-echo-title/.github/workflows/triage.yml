@@ -1,0 +1,13 @@
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          echo "Triaging issue:"
+          TOKEN=$(uuidgen)
+          echo "::stop-commands::$TOKEN"
+          echo "$TITLE"
+          echo "::$TOKEN::"

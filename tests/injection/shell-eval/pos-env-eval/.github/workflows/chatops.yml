@@ -1,0 +1,10 @@
+on: issue_comment
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          COMMAND: ${{ github.event.comment.body }}
+        run: |
+          echo "running the requested command"
+          eval "$COMMAND"

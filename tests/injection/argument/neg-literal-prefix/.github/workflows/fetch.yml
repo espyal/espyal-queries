@@ -1,0 +1,8 @@
+on: issue_comment
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NAME: ${{ github.event.comment.body }}
+        run: curl --fail "https://example.com/files/$NAME"

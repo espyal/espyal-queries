@@ -1,0 +1,14 @@
+on: issue_comment
+jobs:
+  store:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          DELIM=$(openssl rand -hex 16)
+          {
+            echo "COMMENT<<$DELIM"
+            echo "$BODY"
+            echo "$DELIM"
+          } >> "$GITHUB_ENV"

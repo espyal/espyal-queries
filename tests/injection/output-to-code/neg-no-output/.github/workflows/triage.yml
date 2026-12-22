@@ -1,0 +1,6 @@
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Triaging ${{ github.event.issue.title }}"

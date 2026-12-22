@@ -1,0 +1,7 @@
+on: issue_comment
+jobs:
+  reply:
+    if: github.actor != 'example-bot'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.event.comment.body }}"

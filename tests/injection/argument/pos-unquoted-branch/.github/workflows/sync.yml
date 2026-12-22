@@ -1,0 +1,8 @@
+on: pull_request_target
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          BRANCH: ${{ github.head_ref }}
+        run: git fetch origin $BRANCH

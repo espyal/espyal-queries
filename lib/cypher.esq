@@ -14,3 +14,11 @@ export const node = (v: string, type: string): string => `(${v}:Node {type: ${st
  * text is exact. shortcut: can also match the same key inside a nested object; no rule has hit that yet. */
 export const prop = (v: string, k: string, val: string | boolean | number): string =>
     `${v}.props CONTAINS ${str(`"${k}":${JSON.stringify(val)}`)}`;
+
+/** Some node of the annotation parameter `$path` satisfies `cond` (over the variable `p`). */
+export const onPath = (cond: string): string => `EXISTS { MATCH (p:Node) WHERE p.id IN $path AND ${cond} }`;
+
+/** The path has an edge `FLOWS_TO` between two of its nodes satisfying `cond` (over `r`). Consecutive ids are not
+ * checked: any FLOWS_TO between path nodes was a candidate hop, and the witness is a shortest path. */
+export const pathEdge = (cond: string): string =>
+    `EXISTS { MATCH (pa:Node)-[r:FLOWS_TO]->(pb:Node) WHERE pa.id IN $path AND pb.id IN $path AND ${cond} }`;
