@@ -6,8 +6,8 @@
 // class, not the value), double quotes on `$VAR` for code sinks, `toJSON`/`format`/`join`/`fromJSON`/`tr`/`sed`/`jq`
 // and every other transform, and `if:` guards (annotations only).
 import type { EsqBarrier } from "espyal/query";
-import { node, pathEdge, prop, strs } from "./cypher.esq";
-import { OPTPROG, RANDOM, isDangerEnv, programIn } from "./catalogs.esq";
+import { node, pathEdge, prop, str, strs } from "./cypher.esq";
+import { AUTHOR_FIELD, OPTPROG, RANDOM, WRITE_ASSOCIATIONS, isDangerEnv, programIn } from "./catalogs.esq";
 import { inside } from "./contexts.esq";
 import { REF_NAMES, sourceKey } from "./sources.esq";
 
@@ -41,11 +41,11 @@ export const textBarriers: EsqBarrier[] = [predicateCut, sizeCut];
 // ---- Interceptor barriers (a `barrier` row suppresses the finding; spec §2.5) --------------------------------------
 
 // The record versions a sink FileWrite writes, with their resource: `v`, `res`.
-const records = `MATCH (f:Node {id: $sink})-[:WRITES]->${node("v", "ResourceVersion")}<-[:DECLARES]-${node("res", "RunnerResource")}`;
+export const records = `MATCH (f:Node {id: $sink})-[:WRITES]->${node("v", "ResourceVersion")}<-[:DECLARES]-${node("res", "RunnerResource")}`;
 // The resource `res` is a GITHUB_ENV record of a static name outside C-DANGERENV.
-const safeEnvName = `${prop("res", "kind", "env")} AND res.name IS NOT NULL AND NOT ${prop("res", "symbolic", true)} AND NOT ${isDangerEnv("res.name")}`;
+export const safeEnvName = `${prop("res", "kind", "env")} AND res.name IS NOT NULL AND NOT ${prop("res", "symbolic", true)} AND NOT ${isDangerEnv("res.name")}`;
 // No named record of the write is unsafe: a dangerous or non-static name, another format, a PATH entry.
-const noUnsafeRecord = (format: string) =>
+export const noUnsafeRecord = (format: string) =>
     `NOT EXISTS { MATCH (f)-[:WRITES]->${node("v2", "ResourceVersion")}<-[:DECLARES]-${node("r2", "RunnerResource")} WHERE NOT ${prop("r2", "symbolic", true)} AND (NOT ${prop("r2", "kind", "env")} OR r2.name IS NULL OR ${isDangerEnv("r2.name")} OR NOT ${prop("v2", "format", format)}) }`;
 
 /** B-REFNAME (interceptor barrier, `injection/env-file`): a line-format GITHUB_ENV record of a static, non-dangerous
@@ -105,3 +105,129 @@ export const literalPrefix = `MATCH (w:Node {id: $sink})-[a:SON]->(first:Node)
 WHERE a.key = 'parts' AND a.idx = 0 AND ${noSplit}
   AND ((first.type IN ['Lit', 'SglQuoted'] AND NOT first.id IN $path) OR EXISTS { MATCH (first)-[b:SON]->(inner:Node) WHERE first.type = 'DblQuoted' AND b.idx = 0 AND inner.type = 'Lit' AND NOT inner.id IN $path })
 RETURN DISTINCT first.id AS id, 'prefix' AS kind, 'the argument starts with literal text' AS text, 'the untrusted value is not the first part of its argument word, so it cannot supply the leading - of an option (POSIX.1-2017 XBD 12.2, Utility Syntax Guidelines 3 and 5)' AS barrier`;
+
+// ---- Authorization barriers of the untrusted-checkout rules (interceptor barriers; decisions Q13, Q26) --------------
+
+/** `MATCH … WITH g, op`: each condition `g` of the sink's step or job, and each comparison `op` that every true branch
+ * of it implies: `op` is reached from the expression's root through `&&` and parentheses only, so no `||` or `!` can
+ * make the condition true without it. A condition on a job the sink's job `needs` is not counted. Split by WITH
+ * (LadybugDB filter bug, F3). */
+const conjuncts = (
+    carry = ""
+) => `MATCH (s:Node {id: $sink}), (x:Node) WHERE x.type IN ['Step', 'Job'] AND ${inside("s", "x")}
+WITH DISTINCT ${carry}x MATCH (x)-[:HAS_CONDITION]->${node("g", "Condition")}-[:HAS_EXPRESSION]->(:Node)-[:CONTAINS]->(root:Node)
+WITH ${carry}g, root
+MATCH (root)-[:SON*0..8 (r, n | WHERE (n.type = 'Logical' AND n.name = '&&') OR n.type = 'Grouping')]->(op:Node)
+WHERE root.id = op.id OR (root.type = 'Logical' AND root.name = '&&') OR root.type = 'Grouping'
+WITH ${carry}g, op`;
+/** `MATCH` clause: `ref` an operand of `op` that refers to one of `fields`, `lv` another operand of `op`. */
+const operands = (fields: readonly string[]) =>
+    `MATCH (op)-[ra:SON]->(ref:Node)-[:REFERS_TO]->(p:Node {type: 'ContextProperty'}) WHERE p.name IN ${strs(fields)}
+WITH g, op, ref, ra, p MATCH (op)-[la:SON]->(lv:Node) WHERE lv.id <> ref.id`;
+/** Cypher condition: `op` compares `ref` exactly with a constant `lv` whose values satisfy `ok(<Cypher string>)`:
+ * `ref == '<literal>'`, or `contains(fromJSON('[…]'), ref)` (an array: element equality, not a substring test). */
+const exactly = (ok: (v: string) => string) =>
+    `((op.type = 'Binary' AND op.name = '==' AND lv.type = 'Literal' AND ${prop("lv", "kind", "string")} AND ${ok("lv.value")})
+  OR (op.type = 'FunctionCall' AND lower(op.name) = 'contains' AND ra.idx = 1 AND la.idx = 0 AND lv.type = 'FunctionCall' AND lower(lv.name) = 'fromjson'
+      AND EXISTS { MATCH (lv)-[:SON]->(al:Node {type: 'Literal'}) WHERE al.value =~ '\\\\s*\\\\[.*' AND ${ok("al.value")} }))`;
+const barrierRow = (text: string, why: string) =>
+    `RETURN DISTINCT g.id AS id, 'authorization' AS kind, concat(${str(text)}, g.value) AS text, ${str(why)} AS barrier`;
+
+/** Head repository fields of a pull request and of a workflow_run's triggering run. */
+export const HEAD_REPO_FIELDS = [
+    "github.event.pull_request.head.repo.full_name",
+    "github.event.workflow_run.head_repository.full_name",
+];
+
+/** B-SAME-REPO (interceptor barrier, untrusted-checkout and mutable-ref rules): the sink's step or job runs only when
+ * the head repository is this repository (`<head>.full_name == github.repository`), so only accounts with write access
+ * pushed the code. A fork's head, and a missing or deleted head repository (null, coerced to 0 and unequal to the name),
+ * make it false. `head.repo.fork == false` and `!= true` are not barriers: a null head repository passes them. */
+export const sameRepository = `${conjuncts()}
+MATCH (op)-[:SON]->(:Node)-[:REFERS_TO]->(a:Node {type: 'ContextProperty'}), (op)-[:SON]->(:Node)-[:REFERS_TO]->(b:Node {type: 'ContextProperty'})
+WHERE op.type = 'Binary' AND op.name = '==' AND a.name IN ${strs(HEAD_REPO_FIELDS)} AND b.name = 'github.repository'
+${barrierRow("same-repository check: if: ", 'the run requires the head repository to be this repository, so the code was pushed by an account with write access; a fork or a deleted head repository makes the comparison false (GitHub Docs, "Evaluate expressions": loose equality coerces null to 0, which no repository name equals)')}`;
+
+/** Fields naming the pull request's author (the code's origin), in pull request and issue comment events. */
+export const AUTHOR_FIELDS = [AUTHOR_FIELD, "github.event.issue.user.login"];
+
+/** B-AUTHOR (interceptor barrier, untrusted-checkout and mutable-ref rules): the run requires the pull request author
+ * to be a constant account (`== '<login>'`, or element of a `fromJSON` array). A substring test, a prefix test or a
+ * C-ACTOR field (whoever triggered the run) is not. */
+export const authorAllowlist = `${conjuncts()}
+${operands(AUTHOR_FIELDS)} AND ${exactly(() => "true")}
+${barrierRow("pull request author check: if: ", 'the run requires the pull request\'s author to be a listed account, and only the author (and accounts it lets push to its head branch) writes the code (GitHub Docs, "Automating Dependabot with GitHub Actions": check github.event.pull_request.user.login, not github.actor)')}`;
+
+// Every value of a literal (one string, or a JSON array of strings) is a write-access association.
+const writeOnly = (v: string) =>
+    `upper(${v}) =~ ${str(`\\s*(\\[\\s*)?"?(${WRITE_ASSOCIATIONS.join("|")})"?(\\s*,\\s*"(${WRITE_ASSOCIATIONS.join("|")})")*\\s*\\]?\\s*`)}`;
+/** `MATCH … WHERE`: a comparison on every true branch of the sink's step or job condition that requires `fields` (an
+ * author_association) to be OWNER, MEMBER or COLLABORATOR exactly (`==`, or every element of a `fromJSON` array). A
+ * denylist (`!= 'NONE'`) or a list with any other association is not one. Binds `g`, `op`. */
+export const associationCheck = (fields: readonly string[]) =>
+    `${conjuncts()}\n${operands(fields)} AND ${exactly(writeOnly)}`;
+/** The commenter's association field. */
+export const COMMENTER_ASSOCIATION = ["github.event.comment.author_association"];
+/** B-ASSOCIATION, the pull request author's association (code origin). */
+export const authorAssociation = `${associationCheck(["github.event.pull_request.author_association", "github.event.issue.author_association"])}
+${barrierRow("pull request author association check: if: ", "the run requires the pull request's author to be an owner, member or collaborator of the repository, so the code comes from such an account (GitHub Docs, GraphQL CommentAuthorAssociation)")}`;
+/** B-COMMENTER (interceptor barrier, `untrusted-checkout/comment-triggered`): the commenter's association, an approval
+ * (who may start the run, not who wrote the code; for the time between the approval and the checkout see
+ * `authorization/mutable-ref-after-approval`). */
+export const commenterAssociation = `${associationCheck(COMMENTER_ASSOCIATION)}
+${barrierRow("commenter association check: if: ", 'only an owner, member or collaborator of the repository can start the run with a comment, so a comment by anyone else runs nothing (GitHub Docs, GraphQL CommentAuthorAssociation; GitHub Security Lab, "Preventing pwn requests")')}`;
+
+/** Barriers that bind the checked-out code to an account with write access (code origin). */
+export const codeOrigin = [sameRepository, authorAllowlist, authorAssociation];
+
+/** B-LABEL-SHA (interceptor barrier, `untrusted-checkout/pull-request-target`; decision Q26): the job runs only for the
+ * label the event itself applied (`github.event.label.name == '<label>'`, set only by labeled and unlabeled events,
+ * which need triage access) and checks out the event's immutable head commit SHA. Labels read from
+ * `pull_request.labels` persist across later pushes and are not this barrier; environments stay guards. */
+export const labelAtSha = (
+    shaFields: readonly string[]
+) => `MATCH (src:Node {id: $source}) WHERE src.name IN ${strs(shaFields)}
+WITH src ${conjuncts("src, ")}
+MATCH (op)-[:SON]->(:Node)-[:REFERS_TO]->(p:Node {type: 'ContextProperty'}), (op)-[:SON]->(lv:Node {type: 'Literal'})
+WHERE op.type = 'Binary' AND op.name = '==' AND p.name = 'github.event.label.name' AND ${prop("lv", "kind", "string")}
+RETURN DISTINCT g.id AS id, 'approval' AS kind, concat('label gate at the event head SHA (', src.name, '): if: ', g.value) AS text, 'a maintainer with triage access applied the label this run is for, and the run checks out the head commit SHA of that labeled event, which a later push cannot change (GitHub Security Lab, "Preventing pwn requests": label gating with the head SHA; decision Q26)' AS barrier`;
+
+/** C-VALUEOPT: options that take a separate value argument in every subcommand that has them, by program, so the
+ * next argument word is the option's value however it starts: gh (cobra/pflag consumes the next argument for a flag
+ * with a value; gh manual: `issue edit`, `pr edit`, `pr create`, `issue create`, `pr list`, `api`; `-R` is the global
+ * `--repo`), git (parse-options takes the next argument for an option with a required value; git-commit(1), git-tag(1),
+ * git-merge(1) `--message`). Short options are left out where some subcommand reads them as a switch (`gh pr merge -m`,
+ * `git branch -m`, `git diff -b`). */
+export const VALUE_OPTIONS: Record<string, string[]> = {
+    gh: [
+        "--add-label",
+        "--remove-label",
+        "--add-assignee",
+        "--remove-assignee",
+        "--add-reviewer",
+        "--remove-reviewer",
+        "--label",
+        "--title",
+        "--body",
+        "--assignee",
+        "--reviewer",
+        "--milestone",
+        "--repo",
+        "-R",
+        "--base",
+        "--head",
+        "--jq",
+    ],
+    git: ["--message"],
+};
+
+/** B-VALUE-SLOT (interceptor barrier, `injection/argument` form b): the argument word directly follows a literal option
+ * of the program that takes a separate value (C-VALUEOPT), so the program reads it as that value, not as an option.
+ * Not when the value is split into several words. */
+export const valueSlot = `MATCH (w:Node {id: $sink})<-[a:SON]-(ce:Node)<-[:DERIVED_FROM]-${node("c", "ShellCommand")}
+WHERE a.key = 'args' AND c.name IN ${strs(Object.keys(VALUE_OPTIONS))} AND ${noSplit}
+WITH c, ce, a.idx AS ai
+MATCH (ce)-[b:SON]->${node("d", "Word")}-[:SON]->${node("l", "Lit")}
+WHERE b.key = 'args' AND b.idx = ai - 1 AND b.idx >= 1 AND concat(c.name, ' ', l.value) IN ${strs(Object.entries(VALUE_OPTIONS).flatMap(([p, os]) => os.map((o) => `${p} ${o}`)))}
+  AND NOT EXISTS { MATCH (d)-[:SON]->(y:Node) WHERE y.id <> l.id }
+RETURN DISTINCT d.id AS id, 'value-slot' AS kind, concat(c.name, ' ', l.value, ' takes this argument as its value') AS text, 'the preceding option takes a separate value, and the option parser consumes the next argument as that value whatever it starts with, so it cannot become an option (pflag and git parse-options: an option with a required value takes the next argument)' AS barrier`;
