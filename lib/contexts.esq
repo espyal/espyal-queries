@@ -51,6 +51,12 @@ export const UNTRUSTED_EXECUTION = [
     "artifacts/untrusted-artifact-to-code",
 ];
 
+/** The `after:` list of the artifact rules: UNTRUSTED_EXECUTION without the artifact rule itself (a rule cannot
+ * chain after itself). A same-run artifact is untrusted when its producer job runs untrusted code (decision Q18). */
+export const UNTRUSTED_EXECUTION_NO_ARTIFACT = UNTRUSTED_EXECUTION.filter(
+    (r) => r !== "artifacts/untrusted-artifact-to-code"
+);
+
 /** Cypher condition: workflow `w` is triggered by one of `events`, directly or (a reusable workflow) through a local
  * caller job's workflow. One call level. */
 export const triggeredBy = (w: string, events: readonly string[]): string =>
@@ -63,8 +69,11 @@ export const inside = (x: string, o: string): string =>
 /** `MATCH` clause binding `x` to a `$flagged` node (a primary location of a chained rule's finding) that runs in job
  * `j` (bound before): inside the job's span, or inside a local action a step of the job calls (one level). Findings in
  * script files or deeper actions do not map to a job. */
-export const untrustedIn = (j: string, x: string): string =>
-    `MATCH (${x}:Node) WHERE (${x}.id IN $flagged AND (${inside(x, j)} OR EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node)-[:CALLS_ACTION]->(ua:Node {type: 'Action'}) WHERE ua.file = ${x}.file }))`;
+export const untrustedIn = (j: string, x: string): string => `MATCH (${x}:Node) WHERE ${flaggedIn(j, x)}`;
+
+/** Cypher condition: node `x` (bound with `j`) is a `$flagged` node that runs in job `j`, as in `untrustedIn`. */
+export const flaggedIn = (j: string, x: string): string =>
+    `(${x}.id IN $flagged AND (${inside(x, j)} OR EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node)-[:CALLS_ACTION]->(ua:Node {type: 'Action'}) WHERE ua.file = ${x}.file }))`;
 
 /** Cypher condition: job `j` runs with the token and secrets of the base repository for some trigger (spec §2.6
  * privilegedJobs): its workflow has a UP or TP trigger, directly or through a local caller. */

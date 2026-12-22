@@ -5,7 +5,7 @@
 // caching reference". Content links come from Espyal's action summaries (upload/download-artifact, dawidd6, cache).
 import type { EsqSelector } from "espyal/query";
 import { strs } from "./cypher.esq";
-import { UP, UU, usesValue } from "./contexts.esq";
+import { flaggedIn, UP, UU, usesValue } from "./contexts.esq";
 import { destClauses, execRows } from "./checkout.esq";
 
 /** K-ARTIFACT, K-CACHE: an artifact or cache version an upload or save step writes (the files under its `path` flow
@@ -15,19 +15,26 @@ export const uploadedOrCached: EsqSelector = {
 };
 
 /** `MATCH` clauses: `ds` a download step, `d` a file version it writes, fed by artifact version `av` through edge `l`,
- * where the producer may be untrusted (S-ART): (a) the uploading workflow has a fork-reachable trigger (UU or UP: in a
- * fork pull request run the attacker controls every step); (b) the artifact has no analysed producer (`origin:
- * external`); (c) the downloading workflow is `workflow_run` and the producer is matched by name only (`any-name`,
- * `name`, `unknown-name`); (d) dawidd6/action-download-artifact with `allow_forks: true`. */
-export const UNTRUSTED_DOWNLOAD = `MATCH (ds:Node {type: 'Step'})-[dwr:WRITES]->(d:Node {type: 'ResourceVersion'}), (av:Node {type: 'ResourceVersion'})-[l:FLOWS_TO]->(d)
-WHERE dwr.props CONTAINS '"channel":"file"' AND l.props CONTAINS '"channel":"artifact"' AND (
+ * where the producer may be untrusted (S-ART). A link to an upload of another run: (a) the uploading workflow has a
+ * fork-reachable trigger (UU or UP: in a fork pull request run the attacker controls every step); (b) the artifact has
+ * no analysed producer (`origin: external`); (c) the downloading workflow is `workflow_run` and the producer is
+ * matched by name only (`any-name`, `name`, `unknown-name`); (d) dawidd6/action-download-artifact with
+ * `allow_forks: true`. A link to an upload of the same run (`run: same`): producer and consumer run under the same
+ * event, so only when the uploading job runs untrusted code (`$flagged`, decision Q18). Ends in a `WHERE`. */
+export const UNTRUSTED_DOWNLOAD = `MATCH (ds:Node {type: 'Step'})-[dwr:WRITES]->(d:Node {type: 'ResourceVersion'}) WHERE dwr.props CONTAINS '"channel":"file"'
+WITH ds, d
+MATCH (av:Node {type: 'ResourceVersion'})-[l:FLOWS_TO]->(d)
+WHERE l.props CONTAINS '"channel":"artifact"' AND ((l.props CONTAINS '"run":"same"'
+AND EXISTS { MATCH (pj:Node {type: 'Job'})-[:HAS_STEP]->(:Node {type: 'Step'})-[:WRITES]->(av), (fx:Node) WHERE ${flaggedIn("pj", "fx")} })
+OR (NOT l.props CONTAINS '"run":"same"' AND (
   av.props CONTAINS '"origin":"external"'
   OR EXISTS { MATCH (uw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(ut:Node) WHERE uw.file = av.file AND ut.name IN ${strs([...UP, ...UU])} }
   OR (regexp_matches(l.props, '"match":"(any-name|name|unknown-name)"') AND EXISTS { MATCH (dw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(:Node {name: 'workflow_run'}) WHERE dw.file = ds.file })
   OR EXISTS { MATCH (ds)-[:DECLARES]->(:Node {type: 'Argument', name: 'allow_forks'})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(af:Node) WHERE lower(af.value) = 'true' }
-)`;
+)))`;
 
-/** S-ART: downloaded file versions whose artifact may come from an untrusted producer. Row kind: the match. */
+/** S-ART: downloaded file versions whose artifact may come from an untrusted producer. Row kind: the match.
+ * Needs `$flagged` (`after: UNTRUSTED_EXECUTION_NO_ARTIFACT`). */
 export const untrustedArtifactFiles: EsqSelector = {
     cypher: `${UNTRUSTED_DOWNLOAD} RETURN DISTINCT d.id AS id, concat('artifact ', av.name) AS kind`,
 };

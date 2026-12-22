@@ -1,5 +1,5 @@
 import type { EsqGraphRule } from "espyal/query";
-import { PRIVILEGED, usesValue } from "../../lib/contexts.esq";
+import { PRIVILEGED, UNTRUSTED_EXECUTION_NO_ARTIFACT, usesValue } from "../../lib/contexts.esq";
 import { strs } from "../../lib/cypher.esq";
 import { UNTRUSTED_DOWNLOAD } from "../../lib/resources.esq";
 
@@ -12,12 +12,14 @@ export default {
     message:
         "This step downloads an artifact that a fork pull request run (or an unidentified producer) can upload, in a privileged workflow",
     description:
-        "A workflow with base-repository privileges downloads an artifact whose producer an attacker may control: a workflow triggered by fork pull requests or other fork-reachable events, an artifact no analysed workflow uploads, a name-only match under workflow_run, or dawidd6/action-download-artifact with allow_forks: true. Whether the content then reaches code is decided by artifacts/untrusted-artifact-to-code; this rule reports the download itself.",
+        "A workflow with base-repository privileges downloads an artifact whose producer an attacker may control: another run of a workflow triggered by fork pull requests or other fork-reachable events, an earlier job of the same run that runs untrusted code (as the untrusted-checkout and injection rules report), an artifact no analysed workflow uploads, a name-only match under workflow_run, or dawidd6/action-download-artifact with allow_forks: true. Whether the content then reaches code is decided by artifacts/untrusted-artifact-to-code; this rule reports the download itself.",
     invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
     severity: "low",
     cwe: ["CWE-345", "CWE-494"],
     taxonomy: ["T-ART-01"],
     context: "Consumer workflows with a privileged trigger; downloads modelled by the action summaries.",
+    // A same-run artifact is untrusted only when its producer job runs untrusted code (decision Q18).
+    after: UNTRUSTED_EXECUTION_NO_ARTIFACT,
     requires: {
         nodeTypes: ["Step", "ResourceVersion", "Argument", "Scalar", "Workflow", "Trigger"],
         relationships: ["WRITES", "FLOWS_TO", "DECLARES", "HAS_TRIGGER"],

@@ -1,6 +1,6 @@
 import type { EsqFlowRule } from "espyal/query";
 import { textBarriers } from "../../lib/barriers.esq";
-import { PRIVILEGED } from "../../lib/contexts.esq";
+import { PRIVILEGED, UNTRUSTED_EXECUTION_NO_ARTIFACT } from "../../lib/contexts.esq";
 import { strs } from "../../lib/cypher.esq";
 import { iGuard } from "../../lib/interceptors.esq";
 import { untrustedArtifactExecs, untrustedArtifactFiles } from "../../lib/resources.esq";
@@ -13,13 +13,15 @@ export default {
     message:
         "Content of an artifact an untrusted run can produce reaches code, the job environment or an execution in a privileged workflow",
     description:
-        "A privileged workflow (workflow_run, push, pull_request_target, …) downloads an artifact that a fork pull request run uploaded, or that it cannot tie to a trusted producer, and then uses its content as code: it interpolates or sources it, writes it to GITHUB_ENV or GITHUB_PATH, or runs scripts, build tools or local actions from the directory it extracted into. The attacker controls every file of the artifact, so the privileged job runs attacker code.",
+        "A privileged workflow (workflow_run, push, pull_request_target, …) downloads an artifact that a fork pull request run uploaded, that it cannot tie to a trusted producer, or that an earlier job of the same run uploaded after running untrusted code, and then uses its content as code: it interpolates or sources it, writes it to GITHUB_ENV or GITHUB_PATH, or runs scripts, build tools or local actions from the directory it extracted into. The attacker controls every file of the artifact, so the privileged job runs attacker code.",
     invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
     severity: "high",
     cwe: ["CWE-345", "CWE-494", "CWE-349", "CWE-829"],
     taxonomy: ["T-ART-01"],
     context:
-        "Consumer workflows with a privileged trigger (workflow_run, pull_request_target, issue_comment, push, …); producers triggered by fork-reachable events, unknown producers, name-only matches under workflow_run, or dawidd6 downloads with allow_forks: true.",
+        "Consumer workflows with a privileged trigger (workflow_run, pull_request_target, issue_comment, push, …); producers in another run triggered by fork-reachable events, unknown producers, name-only matches under workflow_run, or dawidd6 downloads with allow_forks: true; a producer job of the same run only when a chained rule found untrusted code running in it.",
+    // A same-run artifact is untrusted only when its producer job runs untrusted code (decision Q18).
+    after: UNTRUSTED_EXECUTION_NO_ARTIFACT,
     requires: {
         nodeTypes: ["ResourceVersion", "Step", "FileRead", "ShellCommand", "FileWrite", "Scalar"],
         relationships: ["FLOWS_TO", "WRITES", "READS", "HAS_STEP", "HAS_TRIGGER"],
@@ -38,6 +40,7 @@ export default {
         "unzip/tar of a downloaded archive and API downloads (gh run download, github.rest.actions.downloadArtifact) are not modelled.",
         "Files extracted over the workspace are not linked to the files later commands run; an execution is counted when it runs from the download's destination after the download in the same job (the workspace root when no path is given).",
         "Content checks (hashes, format validation) are not recognised.",
+        "A same-run artifact counts only when the untrusted-checkout, injection or artifact rules report untrusted code in the uploading job (a job of the workflow file itself; uploads inside composite actions are not tied to a job).",
         "Needs the action summaries (artifact content); without them the rule finds nothing.",
     ],
     remediation:
