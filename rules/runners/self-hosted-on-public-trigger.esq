@@ -6,16 +6,26 @@ import { UP, UU } from "../../lib/sources.esq";
 import { keyValue } from "../../lib/policy.esq";
 
 const PUBLIC = [...UU, ...UP];
-const job = `MATCH ${node("w", "Workflow")}-[:HAS_JOB]->(j:Node), ${keyValue("j", "runs-on", "v")} WHERE ${triggeredBy("w", PUBLIC)}`;
-// A label scalar `l` of the runs-on value `v`: the scalar itself, a sequence item, or (mapping form) `labels:`.
-const someLabel = (pred: string) =>
-    `(EXISTS { MATCH (v)-[:SON*0..1]->(l:Node {type: 'Scalar'}) WHERE ${pred} } OR EXISTS { MATCH (v)-[:SON]->(:Node {type: 'Pair', name: 'labels'})-[:HAS_VALUE]->(:Node)-[:SON*0..1]->(l:Node {type: 'Scalar'}) WHERE ${pred} })`;
+// The public workflows and their jobs first, then the runs-on value, filtered after a WITH (F29: planned around the
+// YAML pattern, the query took seconds on JavaScript-heavy graphs with no job at all).
+const job = `MATCH ${node("w", "Workflow")} WHERE ${triggeredBy("w", PUBLIC)}
+WITH w MATCH (w)-[:HAS_JOB]->(j:Node)
+WITH w, j MATCH ${keyValue("j", "runs-on", "v")}
+WITH w, j, v WHERE true`;
+/** Cypher condition: the YAML value `x` is a scalar, or has a scalar item, for which `pred(<scalar>)` holds; `i` names
+ * the item variable. Spelled out rather than `SON*0..1`, which LadybugDB planned over the whole graph (F29). */
+const scalarOrItem = (x: string, i: string, pred: (s: string) => string) =>
+    `((${x}.type = 'Scalar' AND ${pred(x)}) OR EXISTS { MATCH (${x})-[:SON]->(${i}:Node {type: 'Scalar'}) WHERE ${pred(i)} })`;
+// A label of the runs-on value `v`: the scalar itself, a sequence item, or (mapping form) an item of `labels:`.
+const someLabel = (pred: (l: string) => string) =>
+    `(${scalarOrItem("v", "l", pred)} OR EXISTS { MATCH (v)-[:SON]->(:Node {type: 'Pair', name: 'labels'})-[:HAS_VALUE]->(lv:Node) WHERE ${scalarOrItem("lv", "l", pred)} })`;
 const hosted = (x: string) => `lower(${x}) =~ ${str(HOSTED_LABEL)}`;
 const MATRIX_REF = "\\$\\{\\{\\s*matrix\\.([A-Za-z0-9_-]+)\\s*\\}\\}";
-// `${{ matrix.X }}` whose every value in the job's strategy.matrix is a GitHub-hosted label.
-const matrixHosted = `(l.value =~ ${str(MATRIX_REF)} AND EXISTS { MATCH (j)-[:DECLARES]->(mv:Node {type: 'MatrixVariable'}) WHERE mv.name = regexp_extract(l.value, ${str(MATRIX_REF)}, 1) } AND NOT EXISTS { MATCH (j)-[:DECLARES]->(mv:Node {type: 'MatrixVariable'})-[:DERIVED_FROM]->(:Node)-[:HAS_VALUE]->(:Node)-[:SON*0..1]->(it:Node {type: 'Scalar'}) WHERE mv.name = regexp_extract(l.value, ${str(MATRIX_REF)}, 1) AND NOT ${hosted("it.value")} })`;
-const selfHosted = `(${someLabel("lower(l.value) = 'self-hosted'")} OR EXISTS { MATCH (v)-[:SON]->(:Node {type: 'Pair', name: 'group'}) })`;
-const evidence = `OPTIONAL MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE t.name IN ${strs(PUBLIC)} WITH v, j, collect(t.id) AS ts`;
+// `${{ matrix.X }}` (label `l`) whose every value in the job's strategy.matrix is a GitHub-hosted label.
+const matrixHosted = (l: string) =>
+    `(${l}.value =~ ${str(MATRIX_REF)} AND EXISTS { MATCH (j)-[:DECLARES]->(mv:Node {type: 'MatrixVariable'}) WHERE mv.name = regexp_extract(${l}.value, ${str(MATRIX_REF)}, 1) } AND NOT EXISTS { MATCH (j)-[:DECLARES]->(mv:Node {type: 'MatrixVariable'})-[:DERIVED_FROM]->(:Node)-[:HAS_VALUE]->(mi:Node) WHERE mv.name = regexp_extract(${l}.value, ${str(MATRIX_REF)}, 1) AND ${scalarOrItem("mi", "it", (it) => `NOT ${hosted(`${it}.value`)}`)} })`;
+const selfHosted = `(${someLabel((l) => `lower(${l}.value) = 'self-hosted'`)} OR EXISTS { MATCH (v)-[:SON]->(:Node {type: 'Pair', name: 'group'}) })`;
+const evidence = `WITH v, j, w.id AS wid OPTIONAL MATCH (tw:Node {id: wid})-[:HAS_TRIGGER]->(t:Node) WHERE t.name IN ${strs(PUBLIC)} WITH v, j, collect(t.id) AS ts`;
 
 export default {
     id: "runners/self-hosted-on-public-trigger",
@@ -38,7 +48,7 @@ export default {
     match: {
         cypher: [
             `${job} AND ${selfHosted} ${evidence} RETURN v.id AS id, 'self-hosted' AS kind, [j.id] + ts AS evidence`,
-            `${job} AND NOT ${selfHosted} AND ${someLabel(`NOT ${hosted("l.value")} AND NOT ${matrixHosted}`)} ${evidence} RETURN v.id AS id, 'label not GitHub-hosted, or an expression' AS kind, 'possible' AS certainty, [j.id] + ts AS evidence`,
+            `${job} AND NOT ${selfHosted} AND ${someLabel((l) => `NOT ${hosted(`${l}.value`)} AND NOT ${matrixHosted(l)}`)} ${evidence} RETURN v.id AS id, 'label not GitHub-hosted, or an expression' AS kind, 'possible' AS certainty, [j.id] + ts AS evidence`,
         ],
     },
     limitations: [
