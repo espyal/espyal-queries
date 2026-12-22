@@ -1,0 +1,13 @@
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+jobs:
+  log:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo '${{ toJSON(github.event.issue) }}' > issue.json
+      - run: echo '${{ toJSON(github.event.comment) }}' > comment.json

@@ -1,0 +1,15 @@
+on:
+  push:
+  gollum:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.event.commits[0].message }}" >> notes.txt
+      - run: echo "${{ github.event.pages[0].page_name }}" >> notes.txt
+      - run: echo "${{ github.event.workflow_run.pull_requests[0].head.ref }}" >> notes.txt

@@ -3,11 +3,13 @@
 // data. Basis: GitHub Docs "Script injections" (untrusted input suffixes) and GitHub Security Lab, "Keeping your GitHub
 // Actions and workflows secure Part 2: Untrusted input". The event gates over these tables are in exclusions.esq.
 import type { EsqSelector } from "espyal/query";
-import { node, onPath, prop, strs } from "./cypher.esq";
+import { node, onPath, prop, str, strs } from "./cypher.esq";
 
 /** Events by class. UP: an untrusted actor triggers a run with the base repository's privileges (spec §1.3,
- * including `fork` and `watch`, whose payloads carry no field of FIELDS). UU: an untrusted
- * actor triggers an unprivileged run (fork pull requests: read-only token, no secrets). */
+ * including `fork` and `watch`, whose payloads carry no field of FIELDS, and `commit_comment`: anyone who can comment
+ * on a commit of the repository triggers it, and the run gets the repository's secrets and token, GitHub Docs "Events
+ * that trigger workflows"). UU: an untrusted actor triggers an unprivileged run (fork pull requests: read-only token,
+ * no secrets). */
 export const UP = [
     "pull_request_target",
     "workflow_run",
@@ -18,6 +20,7 @@ export const UP = [
     "gollum",
     "fork",
     "watch",
+    "commit_comment",
 ];
 export const UU = ["pull_request", "pull_request_review", "pull_request_review_comment"];
 
@@ -42,7 +45,7 @@ export const FIELDS: Field[] = [
     // same-repository pull request, whose run gets secrets (spec §1.3, UP-conditional).
     {
         names: ["github.event.comment.body"],
-        privileged: ["issue_comment", "pull_request_review_comment", "discussion_comment"],
+        privileged: ["issue_comment", "pull_request_review_comment", "discussion_comment", "commit_comment"],
         unprivileged: [],
     },
     { names: ["github.event.review.body"], privileged: ["pull_request_review"], unprivileged: [] },
@@ -79,6 +82,26 @@ export const FIELDS: Field[] = [
 
 const uniq = (xs: string[]) => [...new Set(xs)].sort();
 
+// An index step of a context property name as the graph renders it: a filter `.*`, `[*]` or an index `['0']`.
+const INDEX = "(\\.\\*|\\[\\*\\]|\\['[^']*'\\])";
+
+// Regular-expression alternatives for the context property names `names` (a `*` part matches any index step; as
+// checkout.esq `nameRe`, also for a trailing `*`, a whole array element).
+const alts = (names: readonly string[]): string =>
+    names
+        .map((n) =>
+            n
+                .split(".")
+                .map((p, i) => (p === "*" ? INDEX : `${i ? "\\." : ""}${p}`))
+                .join("")
+        )
+        .join("|");
+/** A regular expression matching exactly the context property names `names`. */
+const nameRe = (names: readonly string[]): string => `^(${alts(names)})$`;
+
+/** A property name whose index steps (`['0']`, `[*]`) are written as the table's filter step `.*`. */
+const tableName = (v: string) => `regexp_replace(${v}, ${str("\\[(\\*|'[^']*')\\]")}, '.*', 'g')`;
+
 /** Whole objects that contain attacker-controlled fields (`github`, `github.event`, `github.event.pull_request`, …),
  * read as a whole (`toJSON(github.event)`), through a dynamic member (`github.event[x]`), or as the JavaScript event
  * payload (`context.payload`, the parsed `GITHUB_EVENT_PATH` file: both are `github.event` read by `MODEL`). Each
@@ -87,7 +110,7 @@ export const WHOLE: Field[] = uniq(
     FIELDS.flatMap((f) =>
         f.names.flatMap((n) => {
             const parts = n.split(".");
-            return parts.slice(1, -1).map((_, i) => parts.slice(0, i + 1).join("."));
+            return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("."));
         })
     )
 ).map((p) => {
@@ -99,6 +122,14 @@ export const WHOLE: Field[] = uniq(
     };
 });
 
+/** A regular expression matching a name that is a whole object of WHOLE, a field of FIELDS, or a member under one
+ * (`github.event.pull_request.title.length`): every member path read from a whole object that can reach
+ * attacker-controlled text. */
+export const fieldPathRe = `^(${alts(WHOLE.flatMap((f) => f.names))}|(${alts(FIELDS.flatMap((f) => f.names))})(\\..*)?)$`;
+
+/** The WHOLE objects, as a regular expression over context property names. */
+export const wholeRe = nameRe(WHOLE.flatMap((f) => f.names));
+
 /** Source keys that are git ref names (branch names of the head): no ASCII control characters (so no newline) and
  * no `:` (git-check-ref-format(1)). */
 export const REF_NAMES = [
@@ -106,6 +137,22 @@ export const REF_NAMES = [
     "github.head_ref",
     "github.event.workflow_run.head_branch",
     "github.event.workflow_run.pull_requests.*.head.ref",
+];
+
+/** In an event list: every event the field's `unprivileged` list does not name. */
+const ANY = "*";
+
+/** Source keys whose values cannot contain a newline (decision Q19): titles, git ref and branch names, and the
+ * pull request head label (`owner:branch`). Bodies, comments, reviews, commit messages and authors, wiki page names,
+ * `display_title`, whole objects and command output are not listed (a newline is possible or not excluded). */
+export const SINGLE_LINE = [
+    ...REF_NAMES,
+    "github.event.issue.title",
+    "github.event.pull_request.title",
+    "github.event.discussion.title",
+    "github.event.pages.*.title",
+    "github.event.pull_request.head.label",
+    "github.event.pull_request.head.repo.default_branch",
 ];
 
 /** Key of S-CMD sources in the event tables (not a context property). */
@@ -117,19 +164,20 @@ export const COMMAND_OUTPUT = "$command-output";
 export const SOURCE_EVENTS: Field[] = [
     ...FIELDS,
     ...WHOLE,
-    // S-CMD: gh prints pull request and issue metadata written by their authors (privileged under UP events only).
-    { names: [COMMAND_OUTPUT], privileged: UP, unprivileged: UU },
+    // S-CMD: gh prints pull request and issue data that anyone can write, whatever triggered the run (it comes from the
+    // API, not the event): privileged under every trigger but the fork pull request events (ANY).
+    { names: [COMMAND_OUTPUT], privileged: [ANY], unprivileged: UU },
 ];
 
 /** S-EVT: event fields an attacker controls, as the ContextProperty nodes expressions read. Row kind: the field. */
 export const untrustedEventFields: EsqSelector = {
-    cypher: `MATCH ${node("n", "ContextProperty")} WHERE n.name IN ${strs(FIELDS.flatMap((f) => f.names))} RETURN n.id AS id, n.name AS kind`,
+    cypher: `MATCH ${node("n", "ContextProperty")} WHERE regexp_matches(n.name, ${str(nameRe(FIELDS.flatMap((f) => f.names)))}) RETURN n.id AS id, n.name AS kind`,
 };
 
 /** S-EVT whole objects and S-PAYLOAD-JS: a ContextProperty naming an object that contains attacker-controlled
  * fields. Its flows are whole-object reads (`toJSON`), dynamic members and the JavaScript payload's member reads. */
 export const untrustedEventObjects: EsqSelector = {
-    cypher: `MATCH ${node("n", "ContextProperty")} WHERE n.name IN ${strs(WHOLE.flatMap((f) => f.names))} RETURN n.id AS id, n.name AS kind`,
+    cypher: `MATCH ${node("n", "ContextProperty")} WHERE regexp_matches(n.name, ${str(wholeRe)}) RETURN n.id AS id, n.name AS kind`,
 };
 
 /** S-HEADREF-ENV: the runner variable `GITHUB_HEAD_REF` (the pull request's head branch, as `github.head_ref`), read
@@ -175,14 +223,22 @@ export const lowTrustInputs: EsqSelector = {
     ],
 };
 
-/** The source's key in SOURCE_EVENTS, over the variable `src` ('' for a source the tables do not cover). */
-export const sourceKey = `CASE WHEN src.type = 'ContextProperty' THEN src.name WHEN src.name = 'GITHUB_HEAD_REF' THEN 'github.head_ref' WHEN src.type = 'StandardStream' THEN '${COMMAND_OUTPUT}' ELSE '' END`;
+/** The source's key in SOURCE_EVENTS, over the variable `src` ('' for a source the tables do not cover). Index steps
+ * of a context property are written as the table's `.*`. */
+export const sourceKey = `CASE WHEN src.type = 'ContextProperty' THEN ${tableName("src.name")} WHEN src.name = 'GITHUB_HEAD_REF' THEN 'github.head_ref' WHEN src.type = 'StandardStream' THEN '${COMMAND_OUTPUT}' ELSE '' END`;
 
 /** Trigger `t` supplies the source key `k` (a Cypher variable), counting the events `which` selects. */
 const supplies = (which: (f: Field) => string[]) =>
     `(${SOURCE_EVENTS.filter((f) => which(f).length)
-        .map((f) => `(k IN ${strs(f.names)} AND t.name IN ${strs(which(f))})`)
+        .map((f) => `(k IN ${strs(f.names)} AND ${eventIn(which(f), f)})`)
         .join(" OR ")})`;
+// Trigger `t` is one of `events` (ANY: an event that `f.unprivileged` does not name).
+const eventIn = (events: string[], f: Field) => {
+    const named = events.filter((e) => e !== ANY);
+    const any = `NOT t.name IN ${strs(f.unprivileged)}`;
+    if (!events.includes(ANY)) return `t.name IN ${strs(named)}`;
+    return named.length ? `(${any} OR t.name IN ${strs(named)})` : any;
+};
 const anyEvent = (f: Field) => [...f.privileged, ...f.unprivileged];
 
 /** Workflows that decide the events of a finding (variable `w`): those whose file holds a node of the witness path

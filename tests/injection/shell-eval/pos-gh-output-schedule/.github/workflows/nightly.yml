@@ -1,0 +1,13 @@
+on:
+  schedule:
+    - cron: "0 0 * * *"
+permissions:
+  contents: read
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for t in $(gh pr list --json title -q '.[].title'); do eval "echo $t"; done
