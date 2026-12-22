@@ -4,20 +4,9 @@
 // strings included (`install`, `set`, `create-…`), so such literals are split with concat().
 import { str } from "./cypher.esq";
 
-const WRITE_WORD =
-    /(?<![.\w])(CREATE|MERGE|SET|DELETE|DETACH|REMOVE|DROP|ALTER|COPY|LOAD|EXPORT|IMPORT|ATTACH|USE|INSTALL|CALL|BEGIN|COMMIT|ROLLBACK|CHECKPOINT|PROJECT)(?!\w)/gi;
-
-/** A Cypher string literal that passes the loader's write-keyword filter: split after the first letter of each
- * keyword-like word (`concat('i', 'nstall')`). */
-export const lit = (v: string): string => {
-    const cuts = [...v.matchAll(WRITE_WORD)].map((m) => m.index + 1);
-    if (!cuts.length) return str(v);
-    const bounds = [0, ...cuts, v.length];
-    return `concat(${bounds
-        .slice(1)
-        .map((e, i) => str(v.slice(bounds[i], e)))
-        .join(", ")})`;
-};
+/** A Cypher string literal (`str`). The loader ignores string literals when it checks for write keywords, so no
+ * literal needs splitting. */
+export const lit = (v: string): string => str(v);
 /** A Cypher list of `lit()` literals. */
 export const lits = (vs: readonly string[]): string => `[${vs.map(lit).join(", ")}]`;
 
