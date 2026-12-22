@@ -1,0 +1,56 @@
+import type { EsqFlowRule } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { INJECTION_UNKNOWNS } from "../../lib/sinks.esq";
+import { textBarriers } from "../../lib/barriers.esq";
+import { iGuard } from "../../lib/interceptors.esq";
+import { xEventGate, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import {
+    apiResponses,
+    javascriptArgv,
+    jsAllowlist,
+    jsDashDash,
+    jsLiteralPrefix,
+    jsOptionValue,
+    xApiUnprivilegedOnly,
+} from "../../lib/javascript.esq";
+
+export default {
+    id: "injection/javascript-argument",
+    kind: "flow",
+    name: "Untrusted data passed from JavaScript as a program argument that can become an option",
+    message:
+        "An attacker-controlled value is an element of the argument vector this child process gives the program, where a leading - makes it an option",
+    description:
+        "In repository JavaScript, local JavaScript actions or github-script bodies, an attacker-controllable value (an event field, the event payload, a GitHub API response) becomes an element of the argument array of child_process.execFile/spawn or @actions/exec for a program whose options run or fetch code or write files (git --upload-pack, curl -K, tar --to-command, pip -r/--index-url, …). No shell is involved, so quoting is not the issue: a value such as --upload-pack=… is parsed as an option.",
+    invariant: "Attacker-controlled data never decides which options a privileged command receives.",
+    severity: "medium",
+    cwe: ["CWE-88"],
+    taxonomy: ["T-INJ-05"],
+    context:
+        "Workflows triggered by an event that supplies the value to a privileged run; JavaScript actions and scripts, whose caller decides the event.",
+    requires: {
+        nodeTypes: ["ChildProcess", "CallExpression", "ArrayExpression", "StringLiteral"],
+        relationships: ["FLOWS_TO", "SON", "DERIVED_FROM", "CALLS", "REFERS_TO"],
+    },
+    sources: [...untrustedInputs, apiResponses],
+    sinks: javascriptArgv,
+    barriers: textBarriers,
+    interceptors: [...jsDashDash, ...jsOptionValue, jsLiteralPrefix, jsAllowlist, iGuard],
+    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xBenignMember],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "The program must be a literal first argument naming a C-OPTPROG program (or pip); computed programs and argument arrays built by push() or concat() are not judged.",
+        "Validation is recognised only as a fail-closed `if (!/^…/.test(v)) exit` on a const variable in the same block before the call; other checks (startsWith('-'), includes, a helper function) are not.",
+        "A `shell: true` option (spawn through a shell) is not recognised; such calls are judged as argument vectors.",
+    ],
+    remediation:
+        "Put -- before positional operands (execFileSync('git', ['fetch', '--', ref])), prefix values so they cannot start with - (./file), or validate them against a strict pattern anchored at the start and stop when it does not match.",
+    references: [
+        "https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap12.html#tag_12_02",
+        "https://nodejs.org/api/child_process.html#child_processexecfilefile-args-options-callback",
+        "https://cwe.mitre.org/data/definitions/88.html",
+    ],
+    tags: ["injection", "arguments", "javascript"],
+    ruleset: ["default", "strict"],
+} satisfies EsqFlowRule;
