@@ -1,0 +1,10 @@
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "setup"
+      - run: echo "ACTIONS_ALLOW_UNSECURE_COMMANDS=true" >> "$GITHUB_ENV"
+      - env:
+          BODY: ${{ github.event.issue.body }}
+        run: echo "$BODY"

@@ -3,8 +3,10 @@ jobs:
   welcome:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@v9
+      - id: log
+        uses: actions/github-script@v9
         with:
           script: |
             const d = context.payload.discussion;
             console.log(`New discussion: ${d.title}`);
+      - run: echo "${{ steps.log.outputs.result }}"

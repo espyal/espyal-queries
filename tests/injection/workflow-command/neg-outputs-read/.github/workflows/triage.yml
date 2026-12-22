@@ -1,0 +1,10 @@
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - id: classify
+        env:
+          BODY: ${{ github.event.issue.body }}
+        run: echo "$BODY"
+      - run: echo "done"

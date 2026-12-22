@@ -3,6 +3,7 @@ import { textBarriers } from "../../lib/barriers.esq";
 import { PRIVILEGED, UNTRUSTED_EXECUTION_NO_ARTIFACT } from "../../lib/contexts.esq";
 import { strs } from "../../lib/cypher.esq";
 import { iGuard } from "../../lib/interceptors.esq";
+import { xOneLineRecord } from "../../lib/exclusions.esq";
 import { untrustedArtifactExecs, untrustedArtifactFiles } from "../../lib/resources.esq";
 import { codeSinks, envFile, INJECTION_UNKNOWNS } from "../../lib/sinks.esq";
 
@@ -32,6 +33,8 @@ export default {
     exclusions: [
         // The consumer runs without base-repository privileges (only fork pull request triggers): nothing to gain.
         `MATCH (s:Node {id: $sink}), (w:Node {type: 'Workflow'}) WHERE w.file = s.file AND NOT EXISTS { MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE t.name IN ${strs([...PRIVILEGED, "workflow_call"])} } RETURN w.id AS id`,
+        // A one-line value (validated against an anchored allowlist, or cut to its first line) in a safe record.
+        xOneLineRecord,
     ],
     interceptors: [iGuard],
     unknowns: [...INJECTION_UNKNOWNS],
@@ -39,7 +42,7 @@ export default {
     limitations: [
         "unzip/tar of a downloaded archive and API downloads (gh run download, github.rest.actions.downloadArtifact) are not modelled.",
         "Files extracted over the workspace are not linked to the files later commands run; an execution is counted when it runs from the download's destination after the download in the same job (the workspace root when no path is given).",
-        "Content checks (hashes, format validation) are not recognised.",
+        "Content checks are recognised only as a fail-closed [[ $V =~ ^…$ ]] check (or a one-line transform) before a GITHUB_ENV line record of a static, non-dangerous name; hashes and other validation are not.",
         "A same-run artifact counts only when the untrusted-checkout or injection rules report untrusted code in the uploading job, a job of the workflow file itself (uploads inside composite actions are not tied to a job; a producer that itself runs an untrusted artifact, a chain A to B to C, is not followed).",
         "Needs the action summaries (artifact content); without them the rule finds nothing.",
     ],

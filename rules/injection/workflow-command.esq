@@ -3,7 +3,15 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, stdoutLog } from "../../lib/sinks.esq";
 import { quietCut, stopCommands, textBarriers } from "../../lib/barriers.esq";
 import { iGuard } from "../../lib/interceptors.esq";
-import { xBenignMember, xEventGate, xMidLine, xRefNameLine, xUnprivilegedOnly } from "../../lib/exclusions.esq";
+import {
+    xBenignMember,
+    xEventGate,
+    xMidLine,
+    xMidLinePrintf,
+    xNoCommandEffect,
+    xRefNameLine,
+    xUnprivilegedOnly,
+} from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/workflow-command",
@@ -11,7 +19,7 @@ export default {
     name: "Untrusted text printed to the job log can inject workflow commands",
     message: "An attacker-controlled value is printed to stdout, where the runner parses ::command:: lines",
     description:
-        "The runner reads every stdout line of a step that starts with :: as a workflow command (::add-mask::, ::set-output::, ::stop-commands::, ::error:: …). An attacker-controllable value printed by echo, printf, cat or console.log without ::stop-commands:: can forge such a line, for example to mask log text or set step outputs that later steps read.",
+        "The runner reads every stdout line of a step that starts with :: as a workflow command (::add-mask::, ::set-output::, ::stop-commands::, ::error:: …). An attacker-controllable value printed by echo, printf, cat or console.log without ::stop-commands:: can forge such a line. It is reported where a forged line changes what the run does: step outputs that later steps read (::set-output::), or ::set-env:: and ::add-path:: when ACTIONS_ALLOW_UNSECURE_COMMANDS is set.",
     invariant: "Attacker-controlled data never becomes an instruction to the runner.",
     severity: "medium",
     cwe: ["CWE-117", "CWE-150", "CWE-74"],
@@ -26,13 +34,22 @@ export default {
     sinks: stdoutLog,
     barriers: [...textBarriers, quietCut],
     interceptors: [stopCommands, iGuard],
-    exclusions: [xEventGate, xUnprivilegedOnly, xRefNameLine, xMidLine, xBenignMember],
+    exclusions: [
+        xEventGate,
+        xUnprivilegedOnly,
+        xRefNameLine,
+        xMidLine,
+        xMidLinePrintf,
+        xBenignMember,
+        ...xNoCommandEffect,
+    ],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [
-        "A value that cannot contain a newline (titles, ref and branch names) is reported only when it can start the printed line; the position is judged for echo only (printf, filters and JavaScript printing are reported wherever the value lands).",
+        "A value that cannot contain a newline (titles, ref and branch names, or a value passed through read, head -n 1, tr -cd without newline, word splitting or a jq first line) is reported only when it can start the printed line; the position is judged for echo and for a printf whose only value follows literal text (filters and JavaScript printing are reported wherever the value lands).",
         "Git ref names (head.ref, head_ref, GITHUB_HEAD_REF, workflow_run.head_branch) are not reported: they contain no newline or colon.",
         "Output of external programs that print their arguments is not followed (external-command).",
+        "A value printed by a workflow step is reported only when a forged command has an effect: the step has an id whose outputs are read later (::set-output::), or ACTIONS_ALLOW_UNSECURE_COMMANDS is set for it (env:, or a GITHUB_ENV record of that name in the job, also from a local action). Forged annotations, masks and log groups alone are not reported; a GITHUB_ENV record with a computed name is not taken as enabling unsecure commands. Printing inside a local action, or by a program whose path starts in no workflow step, is always reported.",
     ],
     remediation:
         "Do not print untrusted text, or surround it with ::stop-commands::<token> and ::<token>:: using a random token (TOKEN=$(uuidgen)).",

@@ -2,7 +2,7 @@ import type { EsqFlowRule } from "espyal/query";
 import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, sourcedFile } from "../../lib/sinks.esq";
 import { guards } from "../../lib/interceptors.esq";
-import { xEventGate, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import { xEventGate, xUnprivilegedOnly, xBenignMember, xShellQuoted } from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/file-to-code",
@@ -24,13 +24,14 @@ export default {
     sources: untrustedInputs,
     sinks: sourcedFile,
     interceptors: guards,
-    exclusions: [xEventGate, xUnprivilegedOnly, xBenignMember],
+    exclusions: [xEventGate, xUnprivilegedOnly, xBenignMember, xShellQuoted],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [
         "File effects of external programs (cp, git, unzip, curl -o) are not modelled.",
         "A file run by path is matched to the written file by its path in the same job; files loaded as JavaScript modules are not sinks.",
         "Inert without the runner layer.",
+        "A value written through printf with only %q directives (shell-quoted) is not reported; ${v@Q} and other quoting is not recognised.",
     ],
     remediation: "Treat data files as data: parse them (read, jq) instead of sourcing or executing them.",
     references: [

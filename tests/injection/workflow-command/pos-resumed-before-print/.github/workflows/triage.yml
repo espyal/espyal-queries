@@ -3,10 +3,12 @@ jobs:
   triage:
     runs-on: ubuntu-latest
     steps:
-      - env:
+      - id: log
+        env:
           TITLE: ${{ github.event.issue.title }}
         run: |
           TOKEN=$(uuidgen)
           echo "::stop-commands::$TOKEN"
           echo "::$TOKEN::"
           echo "$TITLE"
+      - run: echo "${{ steps.log.outputs.result }}"

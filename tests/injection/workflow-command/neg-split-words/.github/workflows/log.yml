@@ -1,0 +1,13 @@
+on: issue_comment
+jobs:
+  log:
+    runs-on: ubuntu-latest
+    steps:
+      - id: log
+        env:
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          for word in $BODY; do
+            echo "word: $word"
+          done
+      - run: echo "${{ steps.log.outputs.result }}"
