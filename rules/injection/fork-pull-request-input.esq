@@ -3,7 +3,7 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, codeSinks } from "../../lib/sinks.esq";
 import { textBarriers } from "../../lib/barriers.esq";
 import { guards } from "../../lib/interceptors.esq";
-import { xEventGate, xNotCodeArgument, xNotUnprivilegedOnly } from "../../lib/exclusions.esq";
+import { xNotCodeArgument, xNotUnprivilegedOnly } from "../../lib/exclusions.esq";
 
 export default {
     id: "injection/fork-pull-request-input",
@@ -26,7 +26,8 @@ export default {
     sinks: codeSinks,
     barriers: textBarriers,
     interceptors: guards,
-    exclusions: [xEventGate, xNotUnprivilegedOnly, xNotCodeArgument],
+    // X-EVENT-GATE is implied: xNotUnprivilegedOnly keeps only sources some fork pull request trigger supplies.
+    exclusions: [xNotUnprivilegedOnly, xNotCodeArgument],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [

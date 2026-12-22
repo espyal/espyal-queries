@@ -5,7 +5,8 @@
 import type { EsqSelector } from "espyal/query";
 import { node, onPath, prop, strs } from "./cypher.esq";
 
-/** Events by class. UP: an untrusted actor triggers a run with the base repository's privileges. UU: an untrusted
+/** Events by class. UP: an untrusted actor triggers a run with the base repository's privileges (spec §1.3,
+ * including `fork` and `watch`, whose payloads carry no field of FIELDS). UU: an untrusted
  * actor triggers an unprivileged run (fork pull requests: read-only token, no secrets). */
 export const UP = [
     "pull_request_target",
@@ -15,6 +16,8 @@ export const UP = [
     "discussion",
     "discussion_comment",
     "gollum",
+    "fork",
+    "watch",
 ];
 export const UU = ["pull_request", "pull_request_review", "pull_request_review_comment"];
 
