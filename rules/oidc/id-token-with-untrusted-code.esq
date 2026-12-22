@@ -1,0 +1,40 @@
+import type { EsqGraphRule } from "espyal/query";
+import { effectivePermission, onlyUnprivileged, UNTRUSTED_EXECUTION, untrustedIn } from "../../lib/contexts.esq";
+
+export default {
+    id: "oidc/id-token-with-untrusted-code",
+    kind: "graph",
+    name: "OIDC token available to untrusted code",
+    message: "id-token: write is granted to a job that runs untrusted code",
+    description:
+        "The job (through its own or its workflow's permissions) may request a GitHub OIDC token, and untrusted code runs in it: a checked-out pull request's build, an injected command, an untrusted artifact's content. That code can request the token and exchange it for the cloud credentials the repository's trust policies grant to this workflow.",
+    invariant: "Code an untrusted actor controls never obtains the repository's credentials.",
+    severity: "high",
+    cwe: ["CWE-284", "CWE-863"],
+    taxonomy: ["T-OIDC-01"],
+    context:
+        "Jobs with effective id-token: write (or write-all) in workflows with a trigger other than fork pull request events, where a chained rule found untrusted code execution.",
+    requires: {
+        nodeTypes: ["Permission", "Job", "Workflow"],
+        relationships: ["HAS_PERMISSION", "HAS_JOB", "HAS_STEP"],
+    },
+    after: UNTRUSTED_EXECUTION,
+    match: {
+        cypher: `MATCH (j:Node {type: 'Job'}) WHERE NOT ${onlyUnprivileged("j")}
+${effectivePermission("j", "p")} AND ((p.name = 'id-token' AND p.value = 'write') OR p.value = 'write-all')
+${untrustedIn("j", "x")}
+WITH p, collect(DISTINCT x.id) AS ev RETURN p.id AS id, ev AS evidence`,
+    },
+    limitations: [
+        "The cloud side (trust policies and their subject conditions) is outside the repository's workflow files; a policy that rejects this workflow's tokens makes the finding harmless.",
+        "Untrusted execution is taken from the findings of the untrusted-checkout, artifact and injection rules located in the job's workflow file or a local action it calls; a caller's permissions capping a reusable workflow are not applied.",
+    ],
+    remediation:
+        "Grant id-token: write only to jobs that run trusted code (a separate deploy job that needs the untrusted job's output as data), and constrain the cloud trust policy's subject to the branch or environment that deploys.",
+    references: [
+        "https://docs.github.com/en/actions/concepts/security/openid-connect",
+        "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+    ],
+    tags: ["oidc", "permissions", "untrusted-code"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;
