@@ -291,10 +291,12 @@ export const JS_OPTPROG: { name: string; dashdash: boolean }[] = [
 const ARGV_API =
     '"api":"((node:)?child_process\\.(execFile|execFileSync|spawn|spawnSync)|@actions/exec\\.(exec|getExecOutput))"';
 // The program the call runs, from its literal first argument (the first word of @actions/exec's command line, its
-// last path part), as `prog`; `kc` the call, `cp` its ChildProcess.
-const argvCall = `MATCH (cp:Node)-[:DERIVED_FROM]->(kc:Node) WHERE cp.type = 'ChildProcess' AND regexp_matches(cp.props, ${str(ARGV_API)})
+// last path part), as `prog`; `kc` the call, `cp` its ChildProcess; `carry`: variables bound before, kept.
+const argvCall = (
+    carry = ""
+) => `MATCH (cp:Node)-[:DERIVED_FROM]->(kc:Node) WHERE cp.type = 'ChildProcess' AND regexp_matches(cp.props, ${str(ARGV_API)})
 MATCH (kc)-[a0:SON]->(p0:Node) WHERE a0.key = 'arguments' AND a0.idx = 0 AND p0.type = 'StringLiteral'
-WITH kc, regexp_replace(split_part(p0.value, ' ', 1), '^.*/', '') AS prog WHERE prog IN ${strs(JS_OPTPROG.map((p) => p.name))}`;
+WITH ${carry}kc, regexp_replace(split_part(p0.value, ' ', 1), '^.*/', '') AS prog WHERE prog IN ${strs(JS_OPTPROG.map((p) => p.name))}`;
 // `arr`: the argument array of call `kc` (argument 1), written in place or bound to a variable first.
 const argvArrays = [
     `MATCH (kc)-[a1:SON]->(arr:Node) WHERE a1.key = 'arguments' AND a1.idx = 1 AND arr.type = 'ArrayExpression'`,
@@ -307,13 +309,13 @@ const argvArrays = [
 export const javascriptArgv: EsqSelector = {
     cypher: argvArrays.map(
         (arr) =>
-            `${argvCall} ${arr} MATCH (arr)-[se:SON]->(e:Node) WHERE se.key = 'elements' AND NOT e.type IN ['StringLiteral', 'NumericLiteral', 'SpreadElement'] RETURN DISTINCT e.id AS id, kc.id AS anchor, prog AS kind`
+            `${argvCall()} ${arr} MATCH (arr)-[se:SON]->(e:Node) WHERE se.key = 'elements' AND NOT e.type IN ['StringLiteral', 'NumericLiteral', 'SpreadElement'] RETURN DISTINCT e.id AS id, kc.id AS anchor, prog AS kind`
     ),
 };
 
 // The sink element `e` (`$sink`) in its array `arr` and call `kc` running `prog`.
 const argvSink = (arr: string) =>
-    `MATCH (e:Node {id: $sink}) WITH e ${argvCall} ${arr} MATCH (arr)-[se:SON]->(e) WHERE se.key = 'elements'`;
+    `MATCH (e:Node {id: $sink}) WITH e ${argvCall("e, ")} ${arr} MATCH (arr)-[se:SON]->(e) WHERE se.key = 'elements'`;
 
 /** B-DASHDASH-JS (interceptor barrier): a literal `--` element earlier in the same argument vector, for a program that
  * honours it (POSIX.1-2017 XBD 12.2, Utility Syntax Guideline 10). */
