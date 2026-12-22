@@ -13,9 +13,10 @@ import { programIn, WSEXEC } from "./catalogs.esq";
  * root) by its `cd` working directory or its script path. */
 const under0 = (x: string, dest: string) =>
     `(${dest} = '.' OR regexp_matches(${x}.props, concat('"cwd":\\\\[[^\\\\]]*"(\\\\./)?', ${dest}, '[/"]')) OR ${x}.props CONTAINS concat('"path":"', ${dest}, '/') OR ${x}.props CONTAINS concat('"path":"./', ${dest}, '/'))`;
-/** Cypher condition: `x`'s step has a `working-directory:` under `dest`. */
-const workdirUnder = (x: string, j: string, dest: string) =>
-    `EXISTS { MATCH (${j})-[:HAS_STEP]->(ws:Node {type: 'Step'})-[:DERIVED_FROM]->(:Node {type: 'YAMLMap'})-[:SON]->(wp:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'working-directory'}), (wp)-[:HAS_VALUE]->(wv:Node) WHERE ${inside(x, "ws")} AND (regexp_replace(wv.value, '^\\\\./', '') = ${dest} OR regexp_replace(wv.value, '^\\\\./', '') STARTS WITH concat(${dest}, '/')) }`;
+/** Cypher condition: `x`'s inline script starts in a directory under `dest`: its `working-directory:`, else the
+ * job's, else the workflow's `defaults.run.working-directory` (the engine resolves it onto the `Script`). */
+const workdirUnder = (x: string, dest: string) =>
+    `EXISTS { MATCH (sc:Node {type: 'Script'}) WHERE ${inside(x, "sc")} AND regexp_matches(sc.props, concat('"workingDirectory":"(\\\\./)*', ${dest}, '(/[^"]*)?"')) }`;
 
 /** Clauses binding `x` to each K-EXEC-WS of job `j` after node `after` (spec §2.3): a later command of the job's scripts that runs repository code (C-WSEXEC, or a script,
  * interpreter or `source` command running a file, i.e. with a `path` prop) in or from `dest`, or the `uses: ./…`
@@ -28,7 +29,7 @@ export const execRows = (after: string, j: string, dest: string, carry: string):
     return `MATCH (x:Node) WHERE x.type IN ['ShellCommand', 'Scalar'] AND x.file = ${j}.file AND x.startOffset > ${after}.endOffset AND x.endOffset <= ${j}.endOffset
 WITH ${keep}, x, x.startOffset > ${after}.endOffset AND x.type = 'ShellCommand' AND (${programIn("x", WSEXEC)} OR regexp_matches(x.props, '"kind":"(script|interpreter|source)".*"path":')) AS runs, ${under0("x", dest)} AS here
 WITH ${keep}, x, runs, here, x.startOffset > ${after}.endOffset AND x.type = 'Scalar' AND x.value STARTS WITH './' AND (${dest} = '.' OR x.value STARTS WITH concat('./', ${dest}, '/')) AS local
-WITH ${keep}, x, runs, here, local WHERE (runs AND here) OR (runs AND ${workdirUnder("x", j, dest)}) OR (local AND EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node {type: 'Step'})-[:DERIVED_FROM]->(:Node {type: 'YAMLMap'})-[:SON]->(lp:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'uses'}), (lp)-[:HAS_VALUE]->(x) })`;
+WITH ${keep}, x, runs, here, local WHERE (runs AND here) OR (runs AND ${workdirUnder("x", dest)}) OR (local AND EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node {type: 'Step'})-[:DERIVED_FROM]->(:Node {type: 'YAMLMap'})-[:SON]->(lp:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'uses'}), (lp)-[:HAS_VALUE]->(x) })`;
 };
 
 /** `WITH … RETURN` tail: the earliest `x` (by offset) per `key`, as `anchor`. */
@@ -37,7 +38,7 @@ const firstExec = (key: string) =>
 
 /** `MATCH` clauses: `st` a step calling `actions/checkout`, `j` its job, `a` its revision selector (the `ref`
  * argument, else `repository`: one per checkout, so one finding per checkout and source). */
-const CHECKOUT_ARG = `MATCH (st:Node {type: 'Step'})-[:CALLS_ACTION]->(cr:Node) WHERE cr.name STARTS WITH 'actions/checkout@'
+const CHECKOUT_ARG = `MATCH (st:Node {type: 'Step'})-[:CALLS_ACTION]->(cr:Node) WHERE lower(cr.name) STARTS WITH 'actions/checkout@'
 MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(st)
 MATCH (st)-[:DECLARES]->(a:Node {type: 'Argument'}) WHERE a.name = 'ref' OR (a.name = 'repository' AND NOT EXISTS { MATCH (st)-[:DECLARES]->(:Node {type: 'Argument', name: 'ref'}) })`;
 // The checkout's destination (`path:` normalised, `'.'` = the workspace root), in two variants: LadybugDB's OPTIONAL
@@ -99,7 +100,12 @@ export const SEL: { names: string[]; events: string[]; sha: boolean }[] = [
         events: PR_EVENTS,
         sha: false,
     },
-    { names: ["github.event.pull_request.head.sha"], events: PR_EVENTS, sha: true },
+    // merge_commit_sha: the test merge commit of the pull request (as refs/pull/<n>/merge), the PR's changes included.
+    {
+        names: ["github.event.pull_request.head.sha", "github.event.pull_request.merge_commit_sha"],
+        events: PR_EVENTS,
+        sha: true,
+    },
     {
         names: [
             "github.event.workflow_run.head_branch",
@@ -128,7 +134,10 @@ export const untrustedSelectors: EsqSelector = {
         `MATCH (n:Node) WHERE n.type IN ['ContextProperty', 'RunnerVariable'] AND regexp_matches(n.name, ${str(nameRe(SEL.flatMap((f) => f.names)))}) RETURN n.id AS id, n.name AS kind`,
         `MATCH (c:Node {type: 'ShellCommand', name: 'gh'})-[:DECLARES]->(o:Node {type: 'StandardStream', name: 'stdout'}) WHERE regexp_matches(c.props, '"args":\\\\["(pr","(view|diff|list)|issue","view|api)"') RETURN o.id AS id, 'gh output' AS kind`,
         `${CHECKOUT_ARG} MATCH (a)-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(v:Node) WHERE v.value CONTAINS 'pull/' RETURN a.id AS id, 'pull request ref' AS kind`,
-        `MATCH (w:Node {type: 'Word'})-[:FLOWS_TO]->(c:Node {type: 'ShellCommand', name: 'git'}), (w)-[:SON]->(l:Node {type: 'Lit'}) WHERE l.value CONTAINS 'pull/' RETURN c.id AS id, 'pull request ref' AS kind`,
+        // The literal may sit inside quotes (a DblQuoted child of the word).
+        `MATCH (w:Node {type: 'Word'})-[:FLOWS_TO]->(c:Node {type: 'ShellCommand', name: 'git'}) WITH w, c MATCH (w)-[:SON*1..3]->(l:Node {type: 'Lit'}) WHERE l.value CONTAINS 'pull/' RETURN DISTINCT c.id AS id, 'pull request ref' AS kind`,
+        // A static refspec (quoted or not): an argument text of the git command.
+        `MATCH (c:Node {type: 'ShellCommand', name: 'git'}) WHERE regexp_matches(c.props, '"args":\\\\["(fetch|pull|checkout|switch|worktree)",.*"[^"]*pull/') RETURN c.id AS id, 'pull request ref' AS kind`,
         `MATCH (c:Node {type: 'ShellCommand', name: 'gh'}) WHERE regexp_matches(c.props, '"args":\\\\["pr","checkout"') RETURN c.id AS id, 'gh pr checkout' AS kind`,
     ],
 };

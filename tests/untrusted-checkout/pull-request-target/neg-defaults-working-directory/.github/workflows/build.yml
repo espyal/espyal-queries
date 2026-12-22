@@ -1,0 +1,26 @@
+on: pull_request_target
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: ./base
+jobs:
+  job-default:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: base
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+      - run: npm ci
+  workflow-default:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+      - run: make

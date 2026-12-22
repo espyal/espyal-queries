@@ -1,0 +1,20 @@
+on: pull_request_target
+jobs:
+  by-number:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git fetch origin "+refs/pull/${PR}/head:pr"
+          git checkout pr
+          make bench
+        env:
+          PR: ${{ github.event.pull_request.number }}
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git fetch origin '+refs/pull/1/merge:pr'
+          git checkout pr
+          make bench
