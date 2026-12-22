@@ -33,7 +33,7 @@ export default {
     exclusions: [eventGate(PRIVILEGED_PR_EVENTS)],
     interceptors: [
         // Lowers confidence one level (spec: capped medium): the risk depends on execution the graph does not show.
-        `MATCH (a:Node {id: $sink}) RETURN a.id AS id, 'no-execution' AS kind, 'no execution of the checked-out code was found in this job' AS text`,
+        `MATCH (a:Node {id: $sink}) RETURN a.id AS id, 'guard' AS kind, 'no execution of the checked-out code was found in this job' AS text`,
     ],
     accept: "possible",
     limitations: [

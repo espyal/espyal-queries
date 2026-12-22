@@ -44,7 +44,7 @@ export default {
     },
     interceptors: [
         // A checksum or signature verification of the download before it runs: control evidence, not a transformation.
-        `MATCH (s:Node {id: $sink}), (v:Node {type: 'ShellCommand'}) WHERE v.file = s.file AND v.endOffset <= s.startOffset AND ((v.name IN ['sha256sum', 'sha512sum', 'shasum'] AND regexp_matches(v.props, '"(-c|--check)"')) OR (v.name = 'gpg' AND v.props CONTAINS '"--verify"') OR (v.name = 'cosign' AND regexp_matches(v.props, '"args":\\\\["verify'))) RETURN v.id AS id, 'integrity-check' AS kind, concat(v.name, ' verifies a download before this command') AS text`,
+        `MATCH (s:Node {id: $sink}), (v:Node {type: 'ShellCommand'}) WHERE v.file = s.file AND v.endOffset <= s.startOffset AND ((v.name IN ['sha256sum', 'sha512sum', 'shasum'] AND regexp_matches(v.props, '"(-c|--check)"')) OR (v.name = 'gpg' AND v.props CONTAINS '"--verify"') OR (v.name = 'cosign' AND regexp_matches(v.props, '"args":\\\\["verify'))) RETURN v.id AS id, 'guard' AS kind, concat('integrity check: ', v.name, ' verifies a download before this command') AS text`,
     ],
     accept: "possible",
     limitations: [
