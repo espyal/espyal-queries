@@ -17,7 +17,7 @@ const spoofable = `(p.name IN ${strs(ACTOR_FIELDS)} OR (p.name IN ${strs(ASSOCIA
 // Untrusted content the guarded element reads: pull request head refs and SHAs (what a checkout selects), workflow_run
 // head fields, attacker-written text fields (spec §2.1 S-EVT, S-SEL), and a literal refs/pull/ ref.
 const UNTRUSTED =
-    "github\\.(head_ref|event\\.(pull_request\\.(head\\..*|title|body)|issue\\.(title|body)|comment\\.body|review\\.body|discussion\\.(title|body)|workflow_run\\.(head_.*|display_title|pull_requests.*)))";
+    "github\\.(head_ref|event\\.(pull_request\\.(head\\..*|merge_commit_sha|title|body)|issue\\.(title|body)|comment\\.body|review\\.body|discussion\\.(title|body)|workflow_run\\.(head_.*|display_title|pull_requests.*)))";
 const readsUntrusted = (el: string) =>
     `(EXISTS { MATCH (ue:Node {type: 'Expression'})-[:READS]->(up:Node {type: 'ContextProperty'}) WHERE ${inside("ue", el)} AND up.name =~ ${str(UNTRUSTED)} } OR EXISTS { MATCH (us:Node {type: 'Scalar'}) WHERE ${inside("us", el)} AND us.value CONTAINS 'refs/pull/' })`;
 const privileged = `(${usesSecret("el")} OR ${hasWrite("jj")} OR ${readsUntrusted("el")})`;
@@ -50,12 +50,22 @@ WITH el, c, jj, collect(field) AS fields
 WHERE ${privileged} OR ${unknownDefault("jj")}
 RETURN c.id AS id, list_to_string(', ', fields) AS kind, CASE WHEN ${privileged} THEN 'definite' ELSE 'possible' END AS certainty, [el.id] AS evidence`,
     },
-    // The condition also requires the pull request author to be the same identity: the check binds to the author
-    // (GitHub Docs, "Automating Dependabot with GitHub Actions").
+    // The condition requires the pull request author to be the same identity: the author comparison is a conjunct of
+    // the whole condition (reached from its root through && and parentheses only, so no || or ! weakens it), and the check binds to the
+    // author (GitHub Docs, "Automating Dependabot with GitHub Actions"). Split by WITH (LadybugDB filter bug, F3).
     exclusions: [
-        `MATCH ${comparison("c", "op", "ref", "p", "lv")}, ${comparison("c", "op2", "ref2", "p2", "lv2")}
-WHERE c.id = $sink AND p.name = ${str(AUTHOR_FIELD)} AND lv.type = 'Literal' AND ${isComparison("op2", "ref2", "lv2")} AND p2.name IN ${strs(ACTOR_FIELDS)} AND lv2.value = lv.value
-RETURN c.id AS id`,
+        `MATCH (c:Node {id: $sink})-[:HAS_EXPRESSION]->(:Node)-[:CONTAINS]->(root:Node)
+WITH c, root
+MATCH (root)-[:SON*0..8 (r, n | WHERE (n.type = 'Logical' AND n.name = '&&') OR n.type = 'Grouping')]->(op:Node)
+WHERE root.id = op.id OR (root.type = 'Logical' AND root.name = '&&') OR root.type = 'Grouping'
+WITH c, op
+MATCH (op)-[:SON]->(ref:Node)-[:REFERS_TO]->(p:Node {type: 'ContextProperty'}) WHERE p.name = ${str(AUTHOR_FIELD)}
+WITH c, op, ref
+MATCH (op)-[:SON]->(lv:Node) WHERE lv.type = 'Literal' AND ${isComparison("op", "ref", "lv")}
+WITH DISTINCT c, lv.value AS author
+MATCH ${comparison("c", "op2", "ref2", "p2", "lv2")}
+WHERE ${isComparison("op2", "ref2", "lv2")} AND p2.name IN ${strs(ACTOR_FIELDS)} AND lv2.value = author
+RETURN DISTINCT c.id AS id`,
     ],
     limitations: [
         "Association checks are judged by their literal only; bot identities registered by GitHub Apps are not verified.",
