@@ -61,7 +61,16 @@ npm test                          # validate the pack, then run every rule on it
 npm test -- injection/expression-in-run   # one rule
 npm run typecheck                 # type-check every .esq against espyal/query
 npm run lint
+npm run test:diff                 # differential gate: all test cases merged into one repository (about 12 minutes)
 ```
+
+`npm run test:diff` (`scripts/diff.mjs`) guards against plan-dependent query results: LadybugDB can return other rows
+for the same query as a graph grows, which small test repositories never show. It stages every test case under its own
+prefix (local `uses:`, script paths and `workflow_run` names rewritten to follow, artifact names and cache keys
+prefixed so that cases do not share them), runs the whole pack on each case and
+on all of them merged into one repository, and fails on any selector, exclusion or interceptor row or finding that the
+merged run loses or adds. A case whose staging changes its graph or test outcome is excluded and listed. Differences
+that are repository-wide by design go in `scripts/diff-allow.json`, each with a one-line reason.
 
 Test repositories are inert input: nothing in them is ever executed, and GitHub does not run workflows outside the
 root `.github/workflows/`.

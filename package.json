@@ -19,7 +19,8 @@
     "scripts": {
         "test": "node scripts/test.mjs",
         "typecheck": "node scripts/typecheck.mjs",
-        "lint": "eslint && prettier --check ."
+        "lint": "eslint && prettier --check .",
+        "test:diff": "node scripts/diff.mjs"
     },
     "engines": {
         "node": ">=22.18.0"
