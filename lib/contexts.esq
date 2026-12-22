@@ -39,6 +39,12 @@ export const PRIVILEGED = [...UP, ...TP, "fork", "watch"];
  * use `untrustedJob`). Only rules that exist in the pack may be listed: an unknown id refuses the whole pack. */
 export const UNTRUSTED_EXECUTION = [
     "injection/expression-in-run",
+    "injection/expression-in-github-script",
+    "injection/output-to-code",
+    "injection/env-file",
+    "injection/shell-eval",
+    "injection/javascript-code",
+    "injection/file-to-code",
     "untrusted-checkout/pull-request-target",
     "untrusted-checkout/workflow-run",
     "untrusted-checkout/comment-triggered",
