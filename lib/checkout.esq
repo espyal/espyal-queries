@@ -152,9 +152,10 @@ export const untrustedSelectors: EsqSelector = {
  * where no workflow encloses the sink (a local action: the caller decides). */
 export const eventGate = (events: string[]): string => {
     const ok = (t: string) =>
-        `${t}.name IN ${strs(events)} AND (NOT regexp_matches(coalesce(src.name, ''), ${str(nameRe(SEL.flatMap((f) => f.names)))}) OR ${SEL.map((f) => `(regexp_matches(coalesce(src.name, ''), ${str(nameRe(f.names))}) AND ${t}.name IN ${strs(f.events)})`).join(" OR ")})`;
+        `${t}.name IN ${strs(events)} AND (NOT regexp_matches(sname, ${str(nameRe(SEL.flatMap((f) => f.names)))}) OR ${SEL.map((f) => `(regexp_matches(sname, ${str(nameRe(f.names))}) AND ${t}.name IN ${strs(f.events)})`).join(" OR ")})`;
+    // The name is bound before the subqueries: LadybugDB reads an outer node's null property as no value inside EXISTS.
     return `MATCH (src:Node {id: $source}), (s:Node {id: $sink}), (w:Node {type: 'Workflow'}) WHERE w.file = s.file
-AND NOT EXISTS { MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE ${ok("t")} }
+WITH w, coalesce(src.name, '') AS sname WHERE NOT EXISTS { MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE ${ok("t")} }
 AND NOT EXISTS { MATCH (cw:Node {type: 'Workflow'})-[:HAS_JOB]->(:Node)-[:CALLS_WORKFLOW]->(w), (cw)-[:HAS_TRIGGER]->(t:Node) WHERE ${ok("t")} }
 RETURN w.id AS id`;
 };
