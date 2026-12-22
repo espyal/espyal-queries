@@ -42,7 +42,7 @@ export default {
         "A value passed to an external action that is not modelled ends there (external-input, reported as an unknown) and is not followed into scripts the action runs.",
         "Under fork-only pull_request triggers the finding is dropped in this rule (the pull request author already controls the code that runs); the strict set reports it as injection/fork-pull-request-input.",
         "Artifact, cache and untrusted-checkout file contents are not sources of this rule yet.",
-        "The JavaScript event payload and whole event objects count as sources whatever member is read afterwards.",
+        "A whole event object (toJSON(github.event), fromJSON of it) counts as a source whatever member a ${{ }} expression reads from it afterwards: expression member reads are not named on the path, so X-BENIGN-MEMBER (which drops benign members of the JavaScript payload) does not apply here; a JavaScript payload member reaches this rule's sink only across an output, which is injection/output-to-code's.",
     ],
     remediation:
         'Do not expand untrusted values with ${{ }} inside run:. Pass them through env: (env: TITLE: ${{ github.event.issue.title }}) and use the shell variable, quoted: "$TITLE".',
