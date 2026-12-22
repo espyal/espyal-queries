@@ -1,0 +1,54 @@
+import type { EsqGraphRule } from "espyal/query";
+import {
+    effectivePermission,
+    grantsWrite,
+    onlyUnprivileged,
+    unknownDefault,
+    UNTRUSTED_EXECUTION,
+    untrustedIn,
+} from "../../lib/contexts.esq";
+
+export default {
+    id: "permissions/write-in-untrusted-job",
+    kind: "graph",
+    name: "Write token in a job that runs untrusted code",
+    message: "This job runs untrusted code with a GITHUB_TOKEN that can write (declared, or the repository default)",
+    description:
+        "Untrusted code runs in the job (found by the untrusted-checkout, artifact or injection rules) and the job's GITHUB_TOKEN has a write scope: declared in the job or workflow permissions, or the repository default because no permissions: key is present. The code can use the token to push commits, publish releases, approve or merge pull requests.",
+    invariant: "Code an untrusted actor controls never runs with the base repository's write token.",
+    severity: "medium",
+    cwe: ["CWE-250"],
+    taxonomy: ["T-PERM-01"],
+    context: "Jobs with untrusted code execution in workflows with a trigger other than fork pull request events.",
+    requires: {
+        nodeTypes: ["Permission", "Job", "Workflow"],
+        relationships: ["HAS_PERMISSION", "HAS_JOB", "HAS_STEP"],
+    },
+    after: UNTRUSTED_EXECUTION,
+    match: [
+        {
+            cypher: `MATCH (j:Node {type: 'Job'}) WHERE NOT ${onlyUnprivileged("j")}
+${effectivePermission("j", "p")} AND ${grantsWrite("p")} AND p.name <> 'id-token'
+${untrustedIn("j", "x")}
+WITH p, collect(DISTINCT x.id) AS ev RETURN p.id AS id, ev AS evidence`,
+        },
+        {
+            // No permissions: anywhere: the repository default, which may be read-write (a setting), at the job.
+            cypher: `MATCH (j:Node {type: 'Job'}) WHERE NOT ${onlyUnprivileged("j")} AND ${unknownDefault("j")}
+${untrustedIn("j", "x")}
+WITH j, collect(DISTINCT x.id) AS ev RETURN j.id AS id, 'possible' AS certainty, ev AS evidence`,
+        },
+    ],
+    limitations: [
+        "The repository's default token permission (read or write) is a setting; a job without permissions: is reported as possible.",
+        "Untrusted execution is taken from the chained rules' findings in the job's workflow file or a local action it calls.",
+    ],
+    remediation:
+        "Declare permissions: with read-only scopes (or permissions: {}) for jobs that run untrusted code, and move writes to a separate job that does not run it.",
+    references: [
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions",
+        "https://docs.github.com/en/actions/reference/security/secure-use",
+    ],
+    tags: ["permissions", "untrusted-code"],
+    ruleset: ["strict"],
+} satisfies EsqGraphRule;
