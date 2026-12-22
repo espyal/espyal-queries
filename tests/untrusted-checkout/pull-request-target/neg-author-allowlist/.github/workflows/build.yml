@@ -1,0 +1,10 @@
+on: pull_request_target
+jobs:
+  build:
+    if: contains(fromJSON('["alice", "renovate[bot]"]'), github.event.pull_request.user.login)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: npm ci

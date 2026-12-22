@@ -1,5 +1,6 @@
 import type { EsqFlowRule } from "espyal/query";
 import { checkoutGuard, eventGate, executedCheckouts, gateGuards, untrustedSelectors } from "../../lib/checkout.esq";
+import { codeOrigin } from "../../lib/barriers.esq";
 
 export default {
     id: "untrusted-checkout/workflow-run",
@@ -22,13 +23,14 @@ export default {
     sources: untrustedSelectors,
     sinks: executedCheckouts,
     exclusions: [eventGate(["workflow_run"])],
-    interceptors: [checkoutGuard, ...gateGuards],
+    interceptors: [checkoutGuard, ...codeOrigin, ...gateGuards],
     accept: "possible",
     limitations: [
         "Execution is recognised by command: repository scripts and local actions, and build or test tools of a catalog (npm/yarn/pnpm, make, pip install of the project, pytest, tox, cargo, go test, gradle, mvn, docker build, …). A tool outside the catalog that loads repository files as code is missed; passive reads (diff, grep, cat) are not executions.",
         "Build tools are not linked to the checked-out files in the graph: a catalog command is counted when it runs in or under the checkout's destination (cd, working-directory) after the checkout in the same job.",
         "git fetch/checkout and gh pr checkout are not modelled as writing the workspace: they are assumed to replace the workspace root, and the confidence follows the flow into their arguments.",
         "Repository settings (fork pull request approval, environment reviewers) are not visible; an approval gate lowers confidence but never suppresses.",
+        "Identity checks suppress the finding only on every true branch of the sink's step or job if: (not a job it needs, not a script step): workflow_run.head_repository.full_name equal to github.repository, the pull request author equal to a constant or in a fromJSON list, or its author_association limited to OWNER/MEMBER/COLLABORATOR. github.actor checks, head.repo.fork tests (a deleted head repository passes them) and substring tests stay findings.",
     ],
     remediation:
         "Do not check out or run the triggering run's code in a workflow_run workflow. Pass results from the unprivileged workflow as artifacts, treat them as data (download to a temporary directory, validate), and keep secrets and write permissions away from any job that runs untrusted code.",
