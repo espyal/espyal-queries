@@ -1,0 +1,13 @@
+on: push
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsSLO https://example.com/data.json && jq .version data.json
+      - run: |
+          curl -fsSL https://example.com/notes.txt > notes.txt
+          cat notes.txt
+      - run: wget -q https://example.com/tools/archive.tar.gz && tar -xzf archive.tar.gz
+      - run: |
+          wget -qO list.txt https://example.com/list.txt
+          bash ./scripts/local-setup.sh

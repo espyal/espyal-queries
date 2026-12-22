@@ -1,0 +1,7 @@
+on: push
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsSL https://example.com/data.json | python3 scripts/parse.py
+      - run: wget -qO- https://example.com/data.json | python3 -m json.tool

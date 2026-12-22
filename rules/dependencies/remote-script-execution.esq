@@ -1,13 +1,32 @@
 import type { EsqFlowRule } from "espyal/query";
 import { FETCH, programIn } from "../../lib/catalogs.esq";
 
-// A file a fetcher wrote with -o/-O and a later command of the same file runs (curl(1) -o/--output, wget(1)
-// -O/--output-document). shortcut: curl/wget file writes are not in the graph, so the download is matched by the
-// argument text to the CALLS_SCRIPT target; upgrade when fetchers get a FileWrite.
+// A file a fetcher wrote and a later command of the same file runs: curl(1) -o/--output FILE, -O/--remote-name
+// (the URL's basename); wget(1) -O/--output-document FILE, else the URL's basename; flags may be bundled (-fsSLo
+// FILE, -qO FILE); or the fetcher's standard output redirected to the file (> FILE, >> FILE). shortcut: curl/wget
+// file writes are not in the graph, so the download is matched by the argument text to the CALLS_SCRIPT target;
+// upgrade when fetchers get a FileWrite.
 const OUT_FLAGS = ["-o", "--output", "-O", "--output-document"];
 const p = "regexp_replace(t.name, '^\\\\./', '')";
+const arg = (prefix: string) => [
+    `c.props CONTAINS concat('${prefix}"', p, '"')`,
+    `c.props CONTAINS concat('${prefix}"./', p, '"')`,
+];
+// A bundled flag ending in the output option, then the file (p regex-escaped; other characters: not matched).
+const bundled = (flag: string) =>
+    `(p =~ '[A-Za-z0-9_./-]+' AND regexp_matches(c.props, concat('"-[a-zA-Z]*${flag}","(\\\\./)?', replace(p, '.', '\\\\.'), '"')))`;
+const basename = `(NOT p CONTAINS '/' AND c.props CONTAINS concat('/', p, '"'))`;
+const written = [
+    ...OUT_FLAGS.flatMap((f) => arg(`"${f}",`)),
+    `(c.name = 'curl' AND ${bundled("o")})`,
+    `(c.name = 'wget' AND ${bundled("O")})`,
+    `(c.name = 'curl' AND regexp_matches(c.props, '"(-[a-zA-Z]*O[a-zA-Z]*|--remote-name(-all)?)"') AND ${basename})`,
+    `(c.name = 'wget' AND NOT regexp_matches(c.props, '"(-[a-zA-Z]*O[^"]*|--output-document[^"]*)"') AND ${basename})`,
+    `EXISTS { MATCH (c)-[:DECLARES]->(fw:Node {type: 'FileWrite'}) WHERE fw.props CONTAINS concat('"path":"', p, '"') OR fw.props CONTAINS concat('"path":"./', p, '"') }`,
+];
 const downloadedThenRun = `MATCH (x:Node {type: 'ShellCommand'})-[:CALLS_SCRIPT]->(t:Node) WHERE t.name IS NOT NULL
-MATCH (c:Node {type: 'ShellCommand'}) WHERE c.name IN ['curl', 'wget'] AND c.file = x.file AND c.endOffset <= x.startOffset AND (${OUT_FLAGS.flatMap((f) => [`c.props CONTAINS concat('"${f}","', ${p}, '"')`, `c.props CONTAINS concat('"${f}","./', ${p}, '"')`]).join(" OR ")})`;
+WITH x, ${p} AS p
+MATCH (c:Node {type: 'ShellCommand'}) WHERE c.name IN ['curl', 'wget'] AND c.file = x.file AND c.endOffset <= x.startOffset AND (${written.join(" OR ")})`;
 
 export default {
     id: "dependencies/remote-script-execution",
@@ -15,7 +34,7 @@ export default {
     name: "Remote content executed without an integrity check",
     message: "Content downloaded from the network at run time is executed by this command",
     description:
-        "A script fetched with curl, wget or gh at run time is executed: piped into a shell (curl … | bash), substituted into a shell's code operand (sh -c \"$(curl …)\", bash <(curl …)), or saved with -o and then run or sourced. Whoever controls the URL's content (the server, a compromised release, a DNS or TLS failure) runs code in the job, with its secrets and token; nothing pins what was reviewed.",
+        "A script fetched with curl, wget or gh at run time is executed: piped into a shell or an interpreter reading code from standard input (curl … | bash, curl … | python3 -), substituted into a shell's code operand (sh -c \"$(curl …)\", bash <(curl …)), or saved to a file (-o, -O, a redirection, wget's default file name) and then run or sourced. Whoever controls the URL's content (the server, a compromised release, a DNS or TLS failure) runs code in the job, with its secrets and token; nothing pins what was reviewed.",
     invariant: "Only code whose content is pinned or verified runs in a workflow.",
     severity: "high",
     cwe: ["CWE-494", "CWE-829"],
@@ -33,8 +52,9 @@ export default {
     },
     sinks: {
         cypher: [
-            // K-SHELL-EVAL: the standard input of a shell reading code from it.
-            `MATCH (x:Node {type: 'ShellCommand'})-[:DECLARES]->(i:Node {type: 'StandardStream', name: 'stdin'}) WHERE x.props CONTAINS '"evaluates":true' RETURN i.id AS id, x.id AS anchor`,
+            // K-SHELL-EVAL: the standard input of a shell reading code from it, or of an interpreter with no script
+            // operand or the operand - (python3 -, node -).
+            `MATCH (x:Node {type: 'ShellCommand'})-[:DECLARES]->(i:Node {type: 'StandardStream', name: 'stdin'}) WHERE x.props CONTAINS '"evaluates":true' OR (x.props CONTAINS '"kind":"interpreter"' AND (x.props CONTAINS '"argc":0,' OR regexp_matches(x.props, '"args":\\\\[("-[a-zA-Z]+",)*"-"[,\\\\]]'))) RETURN i.id AS id, x.id AS anchor`,
             // A shell's code operand (sh -c, eval), a script operand that is not a static path (bash <(curl …)), or an
             // interpreter's -c/-e code argument.
             `MATCH (x:Node {type: 'ShellCommand'}) WHERE x.props CONTAINS '"evaluates":true' OR (regexp_matches(x.props, '"kind":"(script|interpreter|source)"') AND regexp_matches(x.props, '"args":\\\\[(null|"-[ce]",null)')) RETURN x.id AS id`,
@@ -49,7 +69,7 @@ export default {
     accept: "possible",
     limitations: [
         "Fetchers in other languages (Python, JavaScript, PowerShell), setup actions that download tools, and version inputs such as latest are not seen.",
-        "A file saved with curl -o / wget -O is matched to the command that runs it by its path text in the same file; downloads in another file, or through a variable path, are missed.",
+        "A file saved by curl or wget (-o/-O, --remote-name, wget's default name, a stdout redirection) is matched to the command that runs it by its path text, earlier in the same file; downloads in another file, through a variable path, a URL with a query string, or tee, are missed.",
         "sudo bash, xargs and other wrappers that run a shell are not followed.",
         "A checksum or signature check is recognised by command (sha256sum -c, shasum -c, gpg --verify, cosign verify) before the execution in the same file and lowers confidence; whether it checks the executed file is not verified.",
     ],

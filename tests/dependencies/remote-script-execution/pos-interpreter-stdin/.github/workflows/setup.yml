@@ -1,0 +1,7 @@
+on: push
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsSL https://example.com/install.py | python3 -
+      - run: wget -qO- https://example.com/install.py | python3

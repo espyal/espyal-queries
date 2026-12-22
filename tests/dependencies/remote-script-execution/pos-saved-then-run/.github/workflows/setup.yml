@@ -1,0 +1,13 @@
+on: push
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsSLO https://example.com/install.sh && bash install.sh
+      - run: |
+          curl -fsSL https://example.com/get.sh > get.sh
+          sh ./get.sh
+      - run: wget -q https://example.com/tools/bootstrap.sh && bash bootstrap.sh
+      - run: |
+          wget -qO setup-tool.sh https://example.com/setup-tool.sh
+          bash setup-tool.sh --yes
