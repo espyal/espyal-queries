@@ -15,13 +15,19 @@ export default {
     cwe: ["CWE-250", "CWE-732"],
     taxonomy: ["T-PERM-01"],
     context:
-        "Jobs that run steps, in workflows with at least one trigger other than fork pull request events (pull_request, pull_request_review, pull_request_review_comment), whose token is read-only for forks.",
+        "Jobs that run steps; in workflows triggered only by pull request events (pull_request, pull_request_review, pull_request_review_comment) the finding is possible: the token is read-only for forks and the default only for same-repository branches.",
     requires: {
         nodeTypes: ["Workflow", "Job", "Permission", "Trigger"],
         relationships: ["HAS_JOB", "HAS_PERMISSION", "HAS_TRIGGER", "CALLS_WORKFLOW"],
     },
     match: {
-        cypher: `MATCH ${node("w", "Workflow")}-[:HAS_JOB]->(j:Node) WHERE ${prop("j", "kind", "steps")} AND ${unknownDefault("j")} AND NOT (${onlyUnprivileged("j")}) RETURN j.id AS id`,
+        // Fork pull request events get a read-only token, but a pull request from a branch of the repository itself gets
+        // the repository default (GitHub Docs, "Events that trigger workflows": pull_request, GITHUB_TOKEN permissions):
+        // a workflow with only those events is reported as possible.
+        cypher: [
+            `MATCH ${node("w", "Workflow")}-[:HAS_JOB]->(j:Node) WHERE ${prop("j", "kind", "steps")} AND ${unknownDefault("j")} AND NOT (${onlyUnprivileged("j")}) RETURN j.id AS id`,
+            `MATCH ${node("w", "Workflow")}-[:HAS_JOB]->(j:Node) WHERE ${prop("j", "kind", "steps")} AND ${unknownDefault("j")} AND ${onlyUnprivileged("j")} RETURN j.id AS id, 'possible' AS certainty`,
+        ],
     },
     // A reusable workflow whose every local caller declares permissions runs with at most the caller's token (GitHub
     // Docs, "Reuse workflows": permissions can only be downgraded in the called workflow).
