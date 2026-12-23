@@ -16,13 +16,20 @@ const isComparison = (op: string, ref: string, lv: string) =>
 // (`SON*0..1` spelled out: LadybugDB planned it over the whole graph, F29.)
 const writeAssociation = (al: string) =>
     `(${WRITE_ASSOCIATIONS.map((a) => `upper(${al}.value) CONTAINS ${str(a)}`).join(" OR ")})`;
-const spoofable = `(p.name IN ${strs(ACTOR_FIELDS)} OR (p.name IN ${strs(ASSOCIATION_FIELDS)} AND NOT (lv.type = 'Literal' AND ${writeAssociation("lv")}) AND NOT EXISTS { MATCH (lv)-[:SON]->(al:Node {type: 'Literal'}) WHERE ${writeAssociation("al")} }))`;
 // Untrusted content the guarded element reads: pull request head refs and SHAs (what a checkout selects), workflow_run
 // head fields, attacker-written text fields (spec §2.1 S-EVT, S-SEL), and a literal refs/pull/ ref.
 const UNTRUSTED =
     "github\\.(head_ref|event\\.(pull_request\\.(head\\..*|merge_commit_sha|title|body)|issue\\.(title|body)|comment\\.body|review\\.body|discussion\\.(title|body)|workflow_run\\.(head_.*|display_title|pull_requests.*)))";
 const readsUntrusted = (el: string) =>
     `(EXISTS { MATCH (ue:Node {type: 'Expression'})-[:READS]->(up:Node {type: 'ContextProperty'}) WHERE ${inside("ue", el)} AND up.name =~ ${str(UNTRUSTED)} } OR EXISTS { MATCH (us:Node {type: 'Scalar'}) WHERE ${inside("us", el)} AND us.value CONTAINS 'refs/pull/' })`;
+// The wrong subject: under issue_comment, github.event.issue.author_association is the issue's (or pull request's)
+// author, not the commenter who issued the command (GitHub Docs, webhook events: issue_comment payload `issue` and
+// `comment`). It binds to the content only where the guarded element checks out the pull request's code (a `pull/`
+// ref, gh pr checkout); elsewhere it authorizes nobody who acts, whatever literal it compares (authorization-subject
+// mismatch).
+const usesPullRequestCode = `(EXISTS { MATCH (pn:Node) WHERE ${inside("pn", "el")} AND pn.type IN ['Scalar', 'Lit'] AND pn.value CONTAINS 'pull/' } OR EXISTS { MATCH (pg:Node {type: 'ShellCommand', name: 'gh'}) WHERE ${inside("pg", "el")} AND pg.props CONTAINS '"args":["pr","checkout"' })`;
+const wrongSubject = `(p.name = 'github.event.issue.author_association' AND EXISTS { MATCH (cw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(:Node {name: 'issue_comment'}) WHERE cw.file = c.file } AND NOT ${usesPullRequestCode})`;
+const spoofable = `(p.name IN ${strs(ACTOR_FIELDS)} OR ${wrongSubject} OR (p.name IN ${strs(ASSOCIATION_FIELDS)} AND NOT (lv.type = 'Literal' AND ${writeAssociation("lv")}) AND NOT EXISTS { MATCH (lv)-[:SON]->(al:Node {type: 'Literal'}) WHERE ${writeAssociation("al")} }))`;
 const privileged = `(${usesSecret("el")} OR ${hasWrite("jj")} OR ${readsUntrusted("el")})`;
 
 export default {
@@ -32,7 +39,7 @@ export default {
     message:
         "This if: compares the triggering actor (github.actor, triggering_actor, sender) to a constant; it does not identify who wrote the code or text",
     description:
-        "A job or step of a workflow that untrusted actors can trigger (pull_request_target, issue_comment, workflow_run, …) is guarded by a condition comparing github.actor, github.triggering_actor or github.event.sender.login (or a comment author's association, against something other than OWNER/MEMBER/COLLABORATOR) to a literal, and the guarded element is privileged: it uses a secret other than GITHUB_TOKEN, holds write scopes, or reads untrusted pull request content. The actor is whoever caused this event, not the author of the code: a re-run, a synchronize push onto a bot's pull request or a comment from an allowed account makes the check pass for attacker-controlled content.",
+        "A job or step of a workflow that untrusted actors can trigger (pull_request_target, issue_comment, workflow_run, …) is guarded by a condition comparing github.actor, github.triggering_actor or github.event.sender.login (or a comment author's association, against something other than OWNER/MEMBER/COLLABORATOR; or, under issue_comment, the issue author's association where the guarded element does not check out the pull request's code) to a literal, and the guarded element is privileged: it uses a secret other than GITHUB_TOKEN, holds write scopes, or reads untrusted pull request content. The actor is whoever caused this event, not the author of the code: a re-run, a synchronize push onto a bot's pull request or a comment from an allowed account makes the check pass for attacker-controlled content.",
     invariant: "Authorization binds to the author of the content a privileged run uses, not to who triggered it.",
     severity: "high",
     cwe: ["CWE-863", "CWE-290"],
@@ -78,7 +85,7 @@ WHERE ${isComparison("op2", "ref2", "lv2")} AND p2.name IN ${strs(ACTOR_FIELDS)}
 RETURN DISTINCT c.id AS id`,
     ],
     limitations: [
-        "Association checks are judged by their literal only; bot identities registered by GitHub Apps are not verified.",
+        "Association checks are judged by their literal only; bot identities registered by GitHub Apps are not verified. The issue author's association under issue_comment is reported whatever its literal unless the guarded element checks out the pull request's code by a pull/ ref or gh pr checkout (then it is the code author's).",
         "A job gated only through needs: on a job with the check is not reported (multi-job gating).",
         "Inequality checks (github.actor != 'x') exclude an identity instead of granting one and are not reported.",
         "A guarded job whose token permissions are the repository default is reported as possible.",

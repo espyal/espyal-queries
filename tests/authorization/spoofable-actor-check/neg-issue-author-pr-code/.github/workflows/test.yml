@@ -1,0 +1,16 @@
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.event.issue.pull_request && github.event.issue.author_association == 'MEMBER'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/head
+      - run: make test
+        env:
+          TEST_TOKEN: ${{ secrets.TEST_TOKEN }}
