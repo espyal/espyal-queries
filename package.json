@@ -1,6 +1,6 @@
 {
     "name": "espyal-queries",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "description": "Security queries (.esq) for the Espyal CI/CD static analysis engine",
     "type": "module",
     "license": "MIT",

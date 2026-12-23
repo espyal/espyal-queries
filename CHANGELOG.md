@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## 0.4.0 (Phase 9 track T2a, recall: shell, runner and cross-file evidence; rule semantics changed, decision Q32)
+
+Needs the T2a engine (same graph schema 7): unresolved script paths READ their file, `$(<file)` and variable-held
+paths resolve, encoders are transforms, external commands printing to the log have a stdout, `docker login` writes
+its credential file.
+
+- New rules: `permissions/excessive-permissions` (a write scope no step of the job uses, from a catalogue of API groups,
+  gh subcommands and publish/push commands), `permissions/unscoped-app-token` (create-github-app-token without
+  `permission-*` inputs), `artifacts/untrusted-artifact-published` (an untrusted artifact published by a later step of
+  the downloading job; a same-repository check is a barrier).
+- Sources: `jq` of `$GITHUB_EVENT_PATH` selecting an attacker field (S-PAYLOAD-SH, gated by the file's triggers);
+  `git show`/`cat-file` of `FETCH_HEAD` or a `pull/` ref after a pull request fetch (S-PR-FILE); gh output that prints
+  only typed scalar fields (`--jq .number`, `--json number,additions`) is no source, and a PR number is no S-SEL.
+- Sinks: K-SOURCED-FILE takes any script, interpreter or `source` command that READS a file version
+  (`bash "$RUNNER_TEMP/x.sh"`); `secret-in-log` follows encoders as transforms (the encoder stdin sink is gone) and
+  reports `curl -v -u`; `remote-script-execution` reports a downloaded archive extracted and put on `GITHUB_PATH`.
+- Untrusted checkout: `git fetch` counts only when a later git command puts the fetched content into the working
+  tree (checkout, switch, reset, merge, …, or `git show` redirected to a workspace file); execution evidence and fetch
+  commands are followed one call level into repository scripts and local composite actions (a script given the
+  checkout directory as an argument and running in a computed directory counts as running there).
+- `authorization/mutable-ref-after-approval`: a `workflow_dispatch` is the approval of the pull request it checks
+  out by ref. `authorization/spoofable-actor-check`: under issue_comment, `github.event.issue.author_association`
+  guarding an element that does not use the pull request's content is the wrong subject.
+- `permissions/undeclared-permissions`: workflows with only pull request triggers are reported as possible
+  (same-repository pull requests get the default token) instead of never.
+- `dependencies/known-vulnerable-action` (metadata set): a SHA pin an action summary verifies is matched by its
+  resolved release.
+- C-WSEXEC: `cargo bench`, `check`, `clippy`, `doc`.
+- `npm test -- <id>` reports what ran and fails on an unknown id (O1).
+
 ## 0.3.0 (Phase 9 checkpoint 4: track T1, precision; rule semantics changed, decision Q32)
 
 - Untrusted checkout and mutable ref: code-origin checks on every true branch of the sink's step or job `if:` are
