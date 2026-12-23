@@ -205,18 +205,24 @@ export const untrustedSelectors: EsqSelector = {
     ],
 };
 
-/** Exclusion (params $source, $sink): drop a finding unless the sink's workflow (or a local caller's, for a reusable
+/** Exclusion (params $source, $sink): drop a finding unless a deciding workflow (or a local caller's, for a reusable
  * workflow) has a trigger in `events` that also supplies the source field (a field the trigger does not supply is
- * empty). Sources other than event fields (command output, literal pull request refs) need only the trigger. Kept
- * where no workflow encloses the sink (a local action: the caller decides). */
+ * empty). Deciding: the sink's own workflow; for a sink in a local composite action or a repository script, the
+ * workflows that call it directly (one level). Sources other than event fields (command output, literal pull request
+ * refs) need only the trigger. Kept where no workflow decides (an action called from outside the repository). */
 export const eventGate = (events: string[]): string => {
     const ok = (t: string) =>
         `${t}.name IN ${strs(events)} AND (NOT regexp_matches(sname, ${str(nameRe(SEL.flatMap((f) => f.names)))}) OR ${SEL.map((f) => `(regexp_matches(sname, ${str(nameRe(f.names))}) AND ${t}.name IN ${strs(f.events)})`).join(" OR ")})`;
+    const decides = (w: string) =>
+        `(${w}.file = s.file OR (NOT EXISTS { MATCH (sw:Node {type: 'Workflow'}) WHERE sw.file = s.file } AND (EXISTS { MATCH (${w})-[:HAS_JOB]->(:Node)-[:HAS_STEP]->(:Node)-[:CALLS_ACTION]->(la:Node {type: 'Action'}) WHERE la.file = s.file } OR EXISTS { MATCH (lc:Node {type: 'ShellCommand'})-[:CALLS_SCRIPT]->(lf:Node {type: 'File'}) WHERE lf.name = s.file AND lc.file = ${w}.file })))`;
     // The name is bound before the subqueries: LadybugDB reads an outer node's null property as no value inside EXISTS.
-    return `MATCH (src:Node {id: $source}), (s:Node {id: $sink}), (w:Node {type: 'Workflow'}) WHERE w.file = s.file
-WITH w, coalesce(src.name, '') AS sname WHERE NOT EXISTS { MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE ${ok("t")} }
-AND NOT EXISTS { MATCH (cw:Node {type: 'Workflow'})-[:HAS_JOB]->(:Node)-[:CALLS_WORKFLOW]->(w), (cw)-[:HAS_TRIGGER]->(t:Node) WHERE ${ok("t")} }
-RETURN w.id AS id`;
+    return `MATCH (src:Node {id: $source}), (s:Node {id: $sink})
+WITH s, coalesce(src.name, '') AS sname
+MATCH (w:Node {type: 'Workflow'}) WHERE ${decides("w")}
+WITH s, sname, count(w) AS n WHERE n > 0
+AND NOT EXISTS { MATCH (w:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(t:Node) WHERE ${decides("w")} AND ${ok("t")} }
+AND NOT EXISTS { MATCH (w:Node {type: 'Workflow'}), (cw:Node {type: 'Workflow'})-[:HAS_JOB]->(:Node)-[:CALLS_WORKFLOW]->(w), (cw)-[:HAS_TRIGGER]->(t:Node) WHERE ${decides("w")} AND ${ok("t")} }
+RETURN s.id AS id`;
 };
 
 /** B-CO-GUARD (interceptor, barrier; spec §2.5): actions/checkout v4.4.0 (resolved by commit or exact tag) refuses

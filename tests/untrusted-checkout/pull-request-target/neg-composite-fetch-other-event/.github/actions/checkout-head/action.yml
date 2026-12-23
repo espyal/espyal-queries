@@ -1,0 +1,13 @@
+name: checkout-head
+inputs:
+  sha:
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SHA: ${{ inputs.sha }}
+      run: |
+        git fetch origin "$SHA"
+        git checkout --detach "$SHA"
