@@ -1,14 +1,17 @@
 import type { EsqGraphRule } from "espyal/query";
 import { node, str, strs } from "../../lib/cypher.esq";
 import { inside } from "../../lib/contexts.esq";
-import { NO_WRITE_ACTIONS, SCOPE_USE } from "../../lib/catalogs.esq";
+import { NO_WRITE_ACTIONS, PUBLISH, SCOPE_USE, WSEXEC, programIn } from "../../lib/catalogs.esq";
 
 const ALL_REST = SCOPE_USE.flatMap((u) => u.rest);
 const ALL_GH = SCOPE_USE.flatMap((u) => u.gh);
 // Cypher condition over `p` (the Permission) and `j` (a job it applies to): some step of the job may use scope p.name.
-// Any action other than C-NOTOKEN and a github-script whose body Espyal analysed (a local action, a reusable workflow,
-// a third-party action) may use any scope; so may a command that runs a repository script or program, a dynamic command, an unlisted gh
-// subcommand or `gh api`, and an octokit call outside the listed groups (request, graphql, paginate).
+// Any action other than C-NOTOKEN and a github-script whose body Espyal analysed (a local action, a reusable
+// workflow, a third-party action) may use any scope; so may a command that runs a repository script or program, a
+// dynamic command, an unlisted gh subcommand or `gh api`, and an octokit call outside the listed groups (request,
+// graphql). Every process of the job can request an OIDC token (the runner sets ACTIONS_ID_TOKEN_REQUEST_URL), so
+// id-token is also used by a fetcher, a publish command (npm publish --provenance, trusted publishing) or a build tool
+// running repository code.
 const restUse = (n: string) =>
     `(${SCOPE_USE.map((u) => `(regexp_matches(${n}.name, ${str(`^octokit\\.(rest\\.)?(${u.rest.join("|")})\\.`)}) AND p.name IN ${strs(u.scopes)})`).join(" OR ")} OR regexp_matches(${n}.name, '^octokit\\\\.(request|graphql)') OR (regexp_matches(${n}.name, '^octokit\\\\.(rest\\\\.)?[a-zA-Z]+\\\\.') AND NOT regexp_matches(${n}.name, ${str(`^octokit\\.(rest\\.)?(${ALL_REST.join("|")})\\.`)})))`;
 const ghUse = (c: string) =>
@@ -21,7 +24,7 @@ const ghUse = (c: string) =>
             " OR "
         )} OR NOT regexp_matches(${c}.props, ${str(`"args":\\["(${[...ALL_GH, "auth", "config", "gist", "help", "version"].join("|")})"`)}))`;
 const used = `(EXISTS { MATCH (j)-[:HAS_STEP]->(st:Node)-[:CALLS_ACTION]->(x:Node) WHERE NOT (x.type = 'ExternalReference' AND (split_part(lower(x.name), '@', 1) IN ${strs(NO_WRITE_ACTIONS)} OR (lower(x.name) STARTS WITH 'actions/github-script@' AND EXISTS { MATCH (js:Node) WHERE ${inside("js", "st")} AND js.language = 'javascript' } AND NOT EXISTS { MATCH (n:Node)-[:CALLS]->(api:Node) WHERE ${inside("n", "st")} AND api.name IS NOT NULL AND ${restUse("api")} }))) }
-  OR EXISTS { MATCH ${node("c", "ShellCommand")} WHERE ${inside("c", "j")} AND ((c.name = 'gh' AND ${ghUse("c")}) OR (c.name = 'git' AND p.name = 'contents' AND regexp_matches(c.props, '"args":\\\\["push"')) OR (p.name = 'packages' AND regexp_matches(c.props, '"args":\\\\["(publish|push)"')) OR (p.name = 'id-token' AND c.name IN ['curl', 'wget']) OR regexp_matches(c.props, '"kind":"(script|interpreter|source|dynamic)"')) })`;
+  OR EXISTS { MATCH ${node("c", "ShellCommand")} WHERE ${inside("c", "j")} AND ((c.name = 'gh' AND ${ghUse("c")}) OR (c.name = 'git' AND p.name = 'contents' AND regexp_matches(c.props, '"args":\\\\["push"')) OR (p.name = 'packages' AND regexp_matches(c.props, '"args":\\\\["(publish|push)"')) OR (p.name = 'id-token' AND (c.name IN ['curl', 'wget'] OR ${programIn("c", [...PUBLISH, ...WSEXEC])})) OR regexp_matches(c.props, '"kind":"(script|interpreter|source|dynamic)"')) })`;
 
 export default {
     id: "permissions/excessive-permissions",
