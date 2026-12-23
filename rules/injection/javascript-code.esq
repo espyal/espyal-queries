@@ -31,9 +31,9 @@ export default {
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [
-        "child_process.spawn/execFile without a shell end as child-process (an unknown): argument injection is not judged in JavaScript; a shell: true option is not recognised.",
-        "Module loads of computed specifiers end as unknown-call.",
-        "The event payload is a source only through members that are, contain or lie under an attacker-controlled field (pull_request.title, comment.body …); numbers, ids, SHAs and logins are dropped, and a member with no literal name (computed) is kept.",
+        "child_process.spawn/execFile without a shell end as child-process (an unknown) here; argument injection through their argument vector is judged by injection/javascript-argument. A shell: true option is not recognised.",
+        "A require()/import() whose specifier is computed from data is a sink (the data selects the code to load); what the loaded module does is not followed.",
+        "The event payload is a source only through members that are, contain or lie under an attacker-controlled field (pull_request.title, comment.body …); numbers, ids, SHAs and logins are dropped, and a member with no literal name (computed) is kept. GitHub API responses (octokit clients, fetch of REST URLs) are sources through their attacker-controlled fields; numeric, SHA, enum, timestamp and login members are cut.",
     ],
     remediation:
         "Never evaluate data. Use execFile or spawn without shell and with an argument array, and validate values against a strict pattern.",

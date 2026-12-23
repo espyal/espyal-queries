@@ -32,7 +32,7 @@ export default {
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [
-        "Arguments built inside JavaScript (spawn arrays) and unparsed languages (Python subprocess) are not judged; options passed through with: to external actions end as external-input.",
+        "Arguments built inside JavaScript (argument vectors of child_process and @actions/exec) are judged by injection/javascript-argument; unparsed languages (Python subprocess) are not judged; options passed through with: to external actions end as external-input.",
         "Whether the program honours -- comes from catalog C-OPTPROG; programs outside it get form (a) only.",
     ],
     remediation:
