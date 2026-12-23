@@ -29,6 +29,12 @@ its credential file.
   (same-repository pull requests get the default token) instead of never.
 - `dependencies/known-vulnerable-action` (metadata set): a SHA pin an action summary verifies is matched by its
   resolved release.
+- Barriers and cuts: a script check `[ head repository != $GITHUB_REPOSITORY ]` followed by a failing `exit` before
+  the sink is a code-origin barrier (B-SAME-REPO-SCRIPT); a derived secret registered with `::add-mask::` earlier in
+  the script is masked (`secret-in-log`); a checksum or signature check between download and `GITHUB_PATH` is a
+  barrier of the archive form; a `gh api` REST write request (`-f`, `--method POST`) is no source (`graphql` stays one).
+- The untrusted-checkout event gate judges a sink in a composite action or repository script by the workflows that
+  call it directly.
 - C-WSEXEC: `cargo bench`, `check`, `clippy`, `doc`.
 - `npm test -- <id>` reports what ran and fails on an unknown id (O1).
 
