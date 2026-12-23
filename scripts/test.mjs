@@ -22,9 +22,16 @@ await scratch.db.close();
 rmSync(empty, { recursive: true });
 
 const only = process.argv[2];
+if (only && !pack.rules.some((r) => r.id === only)) {
+    console.error(`unknown rule: ${only}`);
+    failed++;
+}
+let ran = 0;
+let casesRun = 0;
 const where = (f) => `${f.location.file}:${f.location.startLine}${f.suppression ? " [suppressed]" : ""}`;
 for (const rule of pack.rules) {
     if (only && rule.id !== only) continue;
+    ran++;
     const dir = join(root, "tests", rule.id);
     const cases = existsSync(dir)
         ? readdirSync(dir, { withFileTypes: true })
@@ -44,6 +51,7 @@ for (const rule of pack.rules) {
     }
     const { rules, report } = selectRules(pack.rules, rule.id);
     for (const name of cases) {
+        casesRun++;
         const target = await openRepository(join(dir, name));
         try {
             const res = await runRules(target, rules, { report });
@@ -66,5 +74,6 @@ for (const rule of pack.rules) {
         }
     }
 }
-console.log(failed ? `${failed} failure(s)` : `all ${pack.rules.length} rules pass`);
+const scope = `${ran} of ${pack.rules.length} rule(s), ${casesRun} case(s)`;
+console.log(failed ? `${failed} failure(s) (${scope})` : `pass: ${scope}`);
 process.exit(failed ? 1 : 0);
