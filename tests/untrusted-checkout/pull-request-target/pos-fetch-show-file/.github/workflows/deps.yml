@@ -1,0 +1,12 @@
+on: pull_request_target
+jobs:
+  deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          git fetch --depth=1 origin "pull/$PR/head"
+          git show FETCH_HEAD:package.json > package.json
+      - run: npm install

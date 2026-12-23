@@ -1,0 +1,18 @@
+on:
+  workflow_dispatch:
+    inputs:
+      number:
+        type: number
+        required: true
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ inputs.number }}/merge
+      - run: make e2e
+        env:
+          API_KEY: ${{ secrets.API_KEY }}

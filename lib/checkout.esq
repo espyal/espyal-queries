@@ -6,7 +6,8 @@
 // "Mitigating the risks of untrusted code checkout".
 import type { EsqSelector } from "espyal/query";
 import { str, strs } from "./cypher.esq";
-import { approvalGates, inside, usesValue } from "./contexts.esq";
+import { approvalGates, dispatchApproval, inside, usesValue } from "./contexts.esq";
+import { GH_SCALAR, ghTyped } from "./sources.esq";
 import { programIn, WSEXEC } from "./catalogs.esq";
 
 /** Cypher condition: `ShellCommand` `x` runs in or from destination `dest` (a Cypher string, `'.'` = the workspace
@@ -30,7 +31,7 @@ const copiedBefore = (after: string, j: string) =>
 /** Clauses binding `x` to each K-EXEC-WS of job `j` after node `after` (spec §2.3): a later command of the job's scripts that runs repository code (C-WSEXEC, or a script,
  * interpreter or `source` command running a file, i.e. with a `path` prop) in or from `dest`, or the `uses: ./…`
  * value of a later step whose local action lies under `dest`. `carry`: the variables to keep. Only the job's own
- * workflow file is searched (a composite action's inner steps are not). The tests are projected into booleans before
+ * workflow file is searched here (files it runs: calledRows). The tests are projected into booleans before
  * filtering: LadybugDB 0.21 evaluates `regexp_extract` once per
  * query (avoided), and cannot project EXISTS. */
 export const execRows = (after: string, j: string, dest: string, carry: string): string => {
@@ -41,6 +42,23 @@ WITH ${keep}, x, runs, here, x.startOffset > ${after}.endOffset AND x.type = 'Sc
 WITH ${keep}, x, runs, here, local, split_part(split_part(x.props, '"path":"', 2), '"', 1) AS xpath
 WITH ${keep}, x, runs, here, local, xpath, list_to_string('/', list_slice(string_split(xpath, '/'), 1, size(string_split(xpath, '/')) - 1)) AS xdir
 WHERE (runs AND here AND NOT (${dest} = '.' AND ${copiedBefore(after, j)})) OR (runs AND ${workdirUnder("x", dest)}) OR (local AND EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node {type: 'Step'})-[:DERIVED_FROM]->(:Node {type: 'YAMLMap'})-[:SON]->(lp:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'uses'}), (lp)-[:HAS_VALUE]->(x) })`;
+};
+
+// A command that runs repository code: a C-WSEXEC program, or a script, interpreter or `source` command running a file.
+const runsCode = (x: string) =>
+    `(${programIn(x, WSEXEC)} OR regexp_matches(${x}.props, '"kind":"(script|interpreter|source)".*"path":'))`;
+
+/** Clauses binding `x` to a K-EXEC-WS inside a file that job `j` runs from its own file after node `site` (one call
+ * level): a repository shell script a later command runs (CALLS_SCRIPT), or a local composite action a later step
+ * calls. `x` runs in or from `dest` by its own cd or path, or the call passes `dest` as an argument word and `x` runs
+ * in a computed directory (`bash check.sh pr` running `make -C "$1"` or after `cd "$1"`). `carry`: the variables to keep. */
+export const calledRows = (site: string, j: string, dest: string, carry: string): string => {
+    const keep = carry.split(/,\s*/).includes(site) ? carry : `${carry}, ${site}`;
+    return `MATCH (cs:Node) WHERE cs.type IN ['ShellCommand', 'Step'] AND cs.file = ${j}.file AND cs.startOffset > ${site}.endOffset AND cs.endOffset <= ${j}.endOffset
+WITH ${keep}, cs MATCH (cs)-[:CALLS_SCRIPT|CALLS_ACTION]->(cf:Node) WHERE cf.type IN ['File', 'Action']
+WITH ${keep}, cs, CASE WHEN cf.type = 'File' THEN cf.name ELSE cf.file END AS ff
+MATCH (x:Node {type: 'ShellCommand'}) WHERE x.file = ff AND ${runsCode("x")}
+  AND (${under0("x", dest)} OR (cs.type = 'ShellCommand' AND (cs.props CONTAINS concat('"', ${dest}, '"') OR cs.props CONTAINS concat('"./', ${dest}, '"')) AND (x.props CONTAINS '"cwd":"unknown"' OR regexp_matches(x.props, '"(-C|--directory|--prefix|--cwd)",null'))))`;
 };
 
 /** `WITH … RETURN` tail: the earliest `x` (by offset) per `key`, as `anchor`. */
@@ -63,31 +81,61 @@ WITH ${carry}, CASE WHEN ${norm("pv.value")} IN ['', '.'] THEN '.' ELSE ${norm("
     `WITH ${carry} WHERE NOT EXISTS { MATCH (${s})-[:DECLARES]->(:Node {type: 'Argument', name: 'path'}) } WITH ${carry}, '.' AS dest`,
 ];
 const DESTS = destClauses("st", "st, j, a");
-/** `MATCH` clause: `c` a command that replaces or fetches workspace content from a ref (spec §2.6 untrusted fetch). */
-const FETCH = `MATCH (c:Node {type: 'ShellCommand'}) WHERE (c.name = 'git' AND regexp_matches(c.props, '"args":\\\\["(fetch|pull|checkout|switch|worktree)"')) OR (c.name = 'gh' AND regexp_matches(c.props, '"args":\\\\["pr","checkout"'))
-MATCH (j:Node {type: 'Job'}) WHERE ${inside("c", "j")}`;
+/** `MATCH` clauses: `c` a command that replaces or fetches workspace content from a ref (spec §2.6 untrusted fetch), in
+ * job `j`. `git fetch` writes only refs and objects (git-fetch(1)), so it counts only when a later git command of the
+ * job puts fetched content into the working tree: one that changes the tree (git-checkout(1), switch, worktree,
+ * reset, merge, rebase, cherry-pick, restore, am, pull), or a `git show`/`cat-file` redirected to a workspace file
+ * (a relative static path; `$RUNNER_TEMP/…` is outside the workspace). */
+const FETCH_COMMAND = `MATCH (c:Node {type: 'ShellCommand'}) WHERE (c.name = 'git' AND regexp_matches(c.props, '"args":\\\\["(fetch|pull|checkout|switch|worktree)"')) OR (c.name = 'gh' AND regexp_matches(c.props, '"args":\\\\["pr","checkout"'))`;
+const TREE_CHANGE = `(NOT regexp_matches(c.props, '"args":\\\\["fetch"') OR EXISTS { MATCH (t:Node {type: 'ShellCommand'}) WHERE t.name = 'git' AND t.file = c.file AND t.startOffset > c.endOffset AND (t.file <> j.file OR t.endOffset <= j.endOffset) AND (regexp_matches(t.props, '"args":\\\\["(checkout|switch|worktree|reset|merge|rebase|cherry-pick|restore|am|pull)"') OR (regexp_matches(t.props, '"args":\\\\["(show|cat-file)"') AND EXISTS { MATCH (t)-[:DECLARES]->(tw:Node {type: 'FileWrite'}) WHERE regexp_matches(tw.props, '"path":"[^/$~]') })) })`;
+const FETCH = `${FETCH_COMMAND}
+MATCH (j:Node {type: 'Job'}) WHERE ${inside("c", "j")}
+WITH c, j WHERE ${TREE_CHANGE}`;
+/** FETCH for a command in a file that job `j` runs from its own file (one level, as calledRows): `cs` the call (a
+ * command running the repository script, or the step calling the local composite action). */
+const FETCH_CALLED = `${FETCH_COMMAND}
+MATCH (cs:Node)-[:CALLS_SCRIPT|CALLS_ACTION]->(cf:Node) WHERE (cf.type = 'File' AND cf.name = c.file) OR (cf.type = 'Action' AND cf.file = c.file)
+WITH DISTINCT c, cs MATCH (j:Node {type: 'Job'}) WHERE ${inside("cs", "j")}
+WITH c, j, cs WHERE ${TREE_CHANGE}`;
+/** Clauses binding `x` to a later command of `after`'s own file (a called script or action) that runs repository code
+ * in or from `dest`. */
+const sameFileRows = (after: string, dest: string, carry: string) =>
+    `MATCH (x:Node {type: 'ShellCommand'}) WHERE x.file = ${after}.file AND x.startOffset > ${after}.endOffset AND ${runsCode("x")} AND ${under0("x", dest)}
+WITH ${carry}, x`;
 
 /** Checkout sinks (`$ref`): the revision selector of a checkout whose code a later command or local action of the
  * job runs, anchored at the first such execution (spec §5.2, primary location `$exec`). `gated`: only in jobs with an
- * approval gate, located at the selector itself (authorization/mutable-ref-after-approval). */
+ * approval gate or a manual dispatch, located at the selector itself (authorization/mutable-ref-after-approval). */
 const gate = (j: string) =>
     `(${approvalGates(j)
         .map((g) => `EXISTS { ${g.match} }`)
-        .join(" OR ")})`;
+        .join(" OR ")} OR ${dispatchApproval(j)})`;
+// Execution evidence in the job's own file first: a sink row's first query decides its anchor.
 const checkoutSinks = (gated: boolean): string[] =>
-    DESTS.map(
-        (d) =>
-            `${CHECKOUT_ARG} ${d} ${execRows("st", "j", "dest", "a, j, dest")} ${gated ? `WITH DISTINCT a, j WHERE ${gate("j")} RETURN a.id AS id` : firstExec("a")}`
+    [execRows, calledRows].flatMap((rows) =>
+        DESTS.map(
+            (d) =>
+                `${CHECKOUT_ARG} ${d} ${rows("st", "j", "dest", "a, j, dest")} ${gated ? `WITH DISTINCT a, j WHERE ${gate("j")} RETURN a.id AS id` : firstExec("a")}`
+        )
     );
-/** Fetch sinks: a `git fetch/pull/checkout/switch/worktree` or `gh pr checkout` followed in the job by a K-EXEC-WS
- * at the workspace root (git's file effects are not modelled, so the destination is assumed to be the workspace). */
-const fetchSinks = (gated: boolean): string =>
-    `${FETCH} WITH c, j, '.' AS dest ${execRows("c", "j", "dest", "c, j, dest")} ${gated ? `WITH DISTINCT c, j WHERE ${gate("j")} RETURN c.id AS id` : firstExec("c")}`;
+/** Fetch sinks: a `git pull/checkout/switch/worktree`, a `git fetch` whose content a later git command puts into the
+ * working tree (FETCH), or `gh pr checkout`, followed in the job by a K-EXEC-WS at the workspace root (the destination
+ * of the tree change is assumed to be the workspace): in the job's file or a file it runs after the command, or, for
+ * a command in a called script or composite action, later in that file or in the job's file after the call. */
+const fetchSinks = (gated: boolean): string[] => {
+    const tail = gated ? `WITH DISTINCT c, j WHERE ${gate("j")} RETURN c.id AS id` : firstExec("c");
+    return [
+        `${FETCH} WITH c, j, '.' AS dest ${execRows("c", "j", "dest", "c, j, dest")} ${tail}`,
+        `${FETCH_CALLED} WITH c, j, cs, '.' AS dest ${sameFileRows("c", "dest", "c, j, dest")} ${tail}`,
+        `${FETCH_CALLED} WITH c, j, cs, '.' AS dest ${execRows("cs", "j", "dest", "c, j, dest")} ${tail}`,
+        `${FETCH} WITH c, j, '.' AS dest ${calledRows("c", "j", "dest", "c, j, dest")} ${tail}`,
+    ];
+};
 
 /** `$ref` sinks with execution evidence, anchored at the first execution. */
-export const executedCheckouts: EsqSelector = { cypher: [...checkoutSinks(false), fetchSinks(false)] };
+export const executedCheckouts: EsqSelector = { cypher: [...checkoutSinks(false), ...fetchSinks(false)] };
 /** `$ref` sinks with execution evidence in a job with an approval gate, located at the selector. */
-export const gatedExecutedCheckouts: EsqSelector = { cypher: [...checkoutSinks(true), fetchSinks(true)] };
+export const gatedExecutedCheckouts: EsqSelector = { cypher: [...checkoutSinks(true), ...fetchSinks(true)] };
 /** Checkout selectors with no execution evidence in their job (checkout-without-execution), anchored at the
  * checkout's `uses:` value. Fetch commands are left out: without a checkout step there is no `uses:` to report. `$exec` also holds
  * the repository node, so it is never empty (an empty `uses` binding empties the selector). */
@@ -138,12 +186,12 @@ export const nameRe = (names: string[]): string =>
 
 /** S-SEL sources: the event fields above, read through expressions or (`GITHUB_HEAD_REF`) the runner variable; the
  * output of `gh pr view|diff|list`, `gh issue view` or `gh api` (S-CMD, pull request data looked up at run time);
- * and zero-hop selectors that name a pull request ref literally (`refs/pull/<n>/merge` in a checkout `ref`, a
+ * unless it prints only scalar fields (sources.esq `ghTyped`: a PR number is no revision; a SHA is); and zero-hop selectors that name a pull request ref literally (`refs/pull/<n>/merge` in a checkout `ref`, a
  * `pull/…` refspec of a git command, `gh pr checkout`), which are their own sinks (decision Q5). Row kind: what. */
 export const untrustedSelectors: EsqSelector = {
     cypher: [
         `MATCH (n:Node) WHERE n.type IN ['ContextProperty', 'RunnerVariable'] AND regexp_matches(n.name, ${str(nameRe(SEL.flatMap((f) => f.names)))}) RETURN n.id AS id, n.name AS kind`,
-        `MATCH (c:Node {type: 'ShellCommand', name: 'gh'})-[:DECLARES]->(o:Node {type: 'StandardStream', name: 'stdout'}) WHERE regexp_matches(c.props, '"args":\\\\["(pr","(view|diff|list)|issue","view|api)"') RETURN o.id AS id, 'gh output' AS kind`,
+        `MATCH (c:Node {type: 'ShellCommand', name: 'gh'})-[:DECLARES]->(o:Node {type: 'StandardStream', name: 'stdout'}) WHERE regexp_matches(c.props, '"args":\\\\["(pr","(view|diff|list)|issue","view|api)"') AND NOT ${ghTyped("c", GH_SCALAR)} RETURN o.id AS id, 'gh output' AS kind`,
         `${CHECKOUT_ARG} MATCH (a)-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(v:Node) WHERE v.value CONTAINS 'pull/' RETURN a.id AS id, 'pull request ref' AS kind`,
         // The literal is a child of the word, or of a double-quoted part of it ("+refs/pull/${PR}/head"). Depths spelled
         // out and bound from git commands: a variable-length SON was planned over the whole graph (F29 class).

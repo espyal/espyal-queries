@@ -104,6 +104,13 @@ export const unknownDefault = (j: string): string =>
 export const usesValue = (s: string, v: string): string =>
     `MATCH (${s})-[:DERIVED_FROM]->(:Node {type: 'YAMLMap'})-[:SON]->(up:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'uses'}), (up)-[:HAS_VALUE]->(${v}:Node {type: 'Scalar'})`;
 
+/** Cypher condition: job `j`'s workflow is triggered by `workflow_dispatch`: a run someone with write access starts by
+ * hand (GitHub Docs, "Events that trigger workflows": workflow_dispatch needs write access), so the dispatch is the
+ * approval of whatever pull request it names. Only for the approval rule (authorization/mutable-ref-after-approval):
+ * it is not an approval gate that lowers other rules' confidence. */
+export const dispatchApproval = (j: string): string =>
+    `EXISTS { MATCH (dw:Node {type: 'Workflow'})-[:HAS_JOB]->(${j}), (dw)-[:HAS_TRIGGER]->(:Node {name: 'workflow_dispatch'}) }`;
+
 // Event fields an approval condition reads: a label, a review state, or a command word in a comment or issue body.
 const GATE_FIELDS = [
     "github.event.label.name",

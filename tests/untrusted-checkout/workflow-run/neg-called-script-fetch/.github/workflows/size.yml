@@ -1,0 +1,13 @@
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+jobs:
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/size.sh
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ secrets.BOT_TOKEN }}

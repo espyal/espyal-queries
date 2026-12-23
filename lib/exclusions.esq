@@ -4,6 +4,7 @@ import { node, onPath, pathEdge, prop, str, strs } from "./cypher.esq";
 import { ENVDUMP, OPTPROG, programIn } from "./catalogs.esq";
 import {
     approvalGates,
+    dispatchApproval,
     effectivePermission,
     grantsWrite,
     inside,
@@ -261,6 +262,7 @@ WITH s, j WHERE NOT (${approvalGates("j")
     .slice(0, 2)
     .map((g) => `EXISTS { ${g.match} }`)
     .join(" OR ")}
+  OR ${dispatchApproval("j")}
   OR EXISTS { MATCH (j)-[:DEPENDS_ON*0..8]->${node("gj", "Job")}-[:HAS_CONDITION]->${node("g", "Condition")}
               WHERE EXISTS { MATCH ${node("ge", "Expression")}-[:READS]->${node("gp", "ContextProperty")} WHERE ${inside("ge", "g")}
                              AND (gp.name IN ['github.event.label.name', 'github.event.review.state'] OR gp.name STARTS WITH 'github.event.pull_request.labels') } }

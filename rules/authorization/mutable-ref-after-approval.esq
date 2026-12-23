@@ -14,13 +14,13 @@ export default {
     message:
         "This job is gated by an approval (label, environment or command comment) but checks out a pull request ref the author can move after the approval",
     description:
-        "A privileged workflow waits for a maintainer's approval (a label, an environment with reviewers, a /command comment) and then checks out and runs the pull request's code by a mutable reference: the head branch (head.ref, github.head_ref, workflow_run.head_branch) or refs/pull/<n>/head|merge. Between the approval and the checkout the author can push new commits, so the code that runs is not the code that was reviewed (time of check, time of use).",
+        "A privileged workflow waits for a maintainer's approval (a label, an environment with reviewers, a /command comment, a manual workflow_dispatch naming the pull request) and then checks out and runs the pull request's code by a mutable reference: the head branch (head.ref, github.head_ref, workflow_run.head_branch) or refs/pull/<n>/head|merge. Between the approval and the checkout the author can push new commits, so the code that runs is not the code that was reviewed (time of check, time of use).",
     invariant: "Code an untrusted actor controls never runs with the base repository's secrets or write token.",
     severity: "high",
     cwe: ["CWE-367"],
     taxonomy: ["T-AUTH-02"],
     context:
-        "Jobs of pull_request_target, workflow_run, issue_comment and review-triggered workflows with an approval gate on the job or a job it needs, whose checked-out code is then executed.",
+        "Jobs of pull_request_target, workflow_run, issue_comment and review-triggered workflows with an approval gate on the job or a job it needs, and jobs of workflow_dispatch workflows (the maintainer's dispatch is the approval of the pull request it names), whose checked-out code is then executed.",
     requires: {
         nodeTypes: ["Step", "Argument", "ContextProperty", "ShellCommand", "Condition", "Trigger", "Job"],
         relationships: [
@@ -45,6 +45,7 @@ export default {
             "discussion_comment",
             "pull_request_review",
             "pull_request_review_comment",
+            "workflow_dispatch",
         ]),
         xCommandWordOnly,
     ],

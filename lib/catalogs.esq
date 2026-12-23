@@ -140,8 +140,8 @@ export const WSEXEC: Program[] = [
     },
     {
         names: ["cargo"],
-        first: ["build", "test", "run"],
-        basis: "Cargo build scripts (https://doc.rust-lang.org/cargo/reference/build-scripts.html)",
+        first: ["build", "test", "run", "bench", "check", "clippy", "doc"],
+        basis: "Cargo build scripts run before a package is compiled, for any command that compiles it (https://doc.rust-lang.org/cargo/reference/build-scripts.html); cargo bench builds and runs benchmarks (https://doc.rust-lang.org/cargo/commands/cargo-bench.html)",
     },
     {
         names: ["cargo"],
@@ -409,3 +409,81 @@ export const ADVISORY_RANGES = ADVISORIES.map((a) => {
     }
     return { ...a, lo, hi };
 });
+
+// ---- Token scopes --------------------------------------------------------------------------------------------------
+
+/** C-NOTOKEN: GitHub-owned actions that need no write scope of the job token (each action's action.yml/README: checkout
+ * and the setup actions read the repository or download tools; cache, upload-artifact and download-artifact use the
+ * runner's own cache and artifact services, and download-artifact reads other runs with `actions: read`). */
+export const NO_WRITE_ACTIONS = [
+    "actions/checkout",
+    "actions/setup-node",
+    "actions/setup-python",
+    "actions/setup-go",
+    "actions/setup-java",
+    "actions/setup-dotnet",
+    "actions/cache",
+    "actions/cache/restore",
+    "actions/cache/save",
+    "actions/upload-artifact",
+    "actions/download-artifact",
+];
+
+/** C-SCOPE: write scopes an API call or command uses. Basis: GitHub Docs, "Permissions required for GitHub Apps" (the
+ * REST endpoint groups by permission: issues and labels on pull requests under issues or pull requests; repository
+ * contents, releases and git data under contents; commit statuses, deployments, pages; actions; checks; packages;
+ * code scanning under security events), https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps;
+ * GitHub CLI manual for the gh command groups (https://cli.github.com/manual/). `rest`: octokit `rest.<group>.`
+ * namespaces; `gh`: first gh subcommand. An API call or command not listed may use any scope. */
+export const SCOPE_USE: { rest: string[]; gh: string[]; scopes: string[] }[] = [
+    { rest: ["issues", "reactions"], gh: ["issue", "label"], scopes: ["issues", "pull-requests"] },
+    { rest: ["pulls"], gh: ["pr"], scopes: ["pull-requests", "contents", "issues"] },
+    { rest: ["repos", "git"], gh: ["release", "repo"], scopes: ["contents", "statuses", "deployments", "pages"] },
+    { rest: ["actions"], gh: ["workflow", "run", "cache"], scopes: ["actions"] },
+    { rest: ["checks"], gh: [], scopes: ["checks"] },
+    { rest: ["packages"], gh: [], scopes: ["packages"] },
+    { rest: ["codeScanning"], gh: [], scopes: ["security-events"] },
+];
+
+// ---- Publishing ----------------------------------------------------------------------------------------------------
+
+/** C-PUBLISH: actions and commands that publish files to a package registry or a release with the job's credentials
+ * (each action's README; twine(1) `upload`, npm-publish(1), pnpm/yarn `publish`, gh-release(1) `create`/`upload`,
+ * `cargo publish`, `gem push`, `uv publish`, `poetry publish`, `flit publish`). */
+export const PUBLISH_ACTIONS = [
+    "pypa/gh-action-pypi-publish",
+    "softprops/action-gh-release",
+    "ncipollo/release-action",
+    "svenstaro/upload-release-action",
+    "js-devtools/npm-publish",
+];
+export const PUBLISH: Program[] = [
+    {
+        names: ["twine"],
+        first: ["upload"],
+        basis: "twine upload (https://twine.readthedocs.io/en/stable/#twine-upload)",
+    },
+    {
+        names: ["npm", "pnpm", "yarn"],
+        first: ["publish"],
+        basis: "npm publish (https://docs.npmjs.com/cli/commands/npm-publish)",
+    },
+    { names: ["yarn"], prefix: ["npm", "publish"], basis: "yarn npm publish (https://yarnpkg.com/cli/npm/publish)" },
+    {
+        names: ["gh"],
+        prefix: ["release"],
+        first: ["create", "upload"],
+        basis: "gh release create/upload with asset files (https://cli.github.com/manual/gh_release_upload)",
+    },
+    {
+        names: ["cargo"],
+        first: ["publish"],
+        basis: "cargo publish (https://doc.rust-lang.org/cargo/commands/cargo-publish.html)",
+    },
+    { names: ["gem"], first: ["push"], basis: "gem push (https://guides.rubygems.org/command-reference/#gem-push)" },
+    {
+        names: ["uv", "poetry", "flit"],
+        first: ["publish"],
+        basis: "uv publish (https://docs.astral.sh/uv/guides/package/#publishing-your-package), poetry publish, flit publish",
+    },
+];

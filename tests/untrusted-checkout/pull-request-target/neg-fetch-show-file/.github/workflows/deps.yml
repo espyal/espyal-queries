@@ -1,0 +1,13 @@
+on: pull_request_target
+jobs:
+  deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          git fetch --depth=1 origin "pull/$PR/head"
+          git show FETCH_HEAD:package.json > "$RUNNER_TEMP/pr-package.json"
+          git archive FETCH_HEAD docs/ | tar -x -C "$RUNNER_TEMP/pr"
+      - run: node scripts/report.js "$RUNNER_TEMP/pr-package.json"

@@ -1,0 +1,14 @@
+on: pull_request_target
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+      - run: bash scripts/check-docs.sh pr
+        env:
+          DOCS_TOKEN: ${{ secrets.DOCS_TOKEN }}
