@@ -1,0 +1,19 @@
+name: checkout-head
+inputs:
+  sha:
+    required: true
+  head-repository:
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SHA: ${{ inputs.sha }}
+        HEAD_REPO: ${{ inputs.head-repository }}
+      run: |
+        if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+          echo "::warning::code from a fork"
+        fi
+        git fetch origin "$SHA"
+        git checkout --detach "$SHA"

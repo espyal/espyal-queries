@@ -178,8 +178,22 @@ ${barrierRow("pull request author association check: if: ", "the run requires th
 export const commenterAssociation = `${associationCheck(COMMENTER_ASSOCIATION)}
 ${barrierRow("commenter association check: if: ", 'only an owner, member or collaborator of the repository can start the run with a comment, so a comment by anyone else runs nothing (GitHub Docs, GraphQL CommentAuthorAssociation; GitHub Security Lab, "Preventing pwn requests")')}`;
 
+/** B-SAME-REPO-SCRIPT (interceptor barrier, untrusted-checkout and mutable-ref rules): a fail-closed check in a
+ * script that runs before the sink, in the sink's file (and job): `[ "$X" != "$GITHUB_REPOSITORY" ]` (or `test`), where
+ * X carries a head repository field, followed by an `exit` with a non-zero status before the sink (the step fails, so
+ * nothing after it in the job runs: GitHub Docs, "Setting exit codes for actions"). The same check as B-SAME-REPO in a
+ * script, which T1 left for a graph fact; the operands are tied by FLOWS_TO, the exit only by its position.
+ * shortcut: the exit is not checked to be in the test's then-branch; upgrade when a case has an unrelated exit. */
+export const scriptSameRepository = `MATCH (s:Node {id: $sink}), ${node("t", "ShellCommand")}
+WHERE t.name IN ['[', 'test'] AND t.file = s.file AND t.endOffset < s.startOffset AND t.props CONTAINS '"!="'
+  AND NOT EXISTS { MATCH ${node("sj", "Job")} WHERE ${inside("s", "sj")} AND NOT ${inside("t", "sj")} }
+  AND EXISTS { MATCH ${node("rv", "RunnerVariable")}-[:FLOWS_TO*1..4]->(t) WHERE rv.name = 'GITHUB_REPOSITORY' }
+  AND EXISTS { MATCH ${node("hp", "ContextProperty")}-[:FLOWS_TO*1..14]->(t) WHERE hp.name IN ${strs(HEAD_REPO_FIELDS)} }
+WITH s, t MATCH ${node("x", "ShellCommand")} WHERE x.name = 'exit' AND x.file = t.file AND x.startOffset > t.endOffset AND x.endOffset < s.startOffset AND NOT x.props CONTAINS '"args":["0"]' AND NOT x.props CONTAINS '"argc":0'
+RETURN DISTINCT t.id AS id, 'authorization' AS kind, 'same-repository check in a script: [ head repository != github.repository ] then exit' AS text, 'a script before this point exits with a failure unless the head repository is this repository, so the step fails and nothing after it runs for a fork (GitHub Docs, workflow syntax: a step that exits non-zero fails the job)' AS barrier`;
+
 /** Barriers that bind the checked-out code to an account with write access (code origin). */
-export const codeOrigin = [sameRepository, authorAllowlist, authorAssociation];
+export const codeOrigin = [sameRepository, scriptSameRepository, authorAllowlist, authorAssociation];
 
 /** B-LABEL-SHA (interceptor barrier, `untrusted-checkout/pull-request-target`; decision Q26): the job runs only for the
  * label the event itself applied (`github.event.label.name == '<label>'`, set only by labeled and unlabeled events,

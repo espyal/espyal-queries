@@ -1,0 +1,16 @@
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/checkout-head
+        with:
+          sha: ${{ github.event.workflow_run.head_sha }}
+          head-repository: ${{ github.event.workflow_run.head_repository.full_name }}
+      - run: tox -e coverage
+        env:
+          COVERALLS_TOKEN: ${{ secrets.COVERALLS_TOKEN }}
