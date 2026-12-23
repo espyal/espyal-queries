@@ -4,10 +4,13 @@
 
 ## 0.4.0 (Phase 9 track T2a, recall: shell, runner and cross-file evidence; rule semantics changed, decision Q32)
 
-Needs the T2a engine (same graph schema 7): unresolved script paths READ their file, `$(<file)` and variable-held
+Needs espyal 0.2.0 or later (same graph schema 7 and query API 1, so an older engine loads the pack without error but misses
+these facts): unresolved script paths READ their file, `$(<file)` and variable-held
 paths resolve, encoders are transforms, external commands printing to the log have a stdout, `docker login` writes
 its credential file.
 
+- `permissions/excessive-permissions` returns its evidence (the jobs) sorted: `collect` order is not fixed in
+  LadybugDB.
 - New rules: `permissions/excessive-permissions` (a write scope no step of the job uses, from a catalogue of API groups,
   gh subcommands and publish/push commands), `permissions/unscoped-app-token` (create-github-app-token without
   `permission-*` inputs), `artifacts/untrusted-artifact-published` (an untrusted artifact published by a later step of

@@ -13,8 +13,7 @@ The pack is used from a path; Espyal never downloads or discovers queries on its
 the repository it scans.
 
 ```bash
-git clone <this repository> espyal-queries
-cd espyal-queries && npm install
+git clone <this repository> espyal-queries   # no npm install needed to use it (only to run its tests)
 
 espyal scan ./some-repo --queries ./espyal-queries                 # text summary
 espyal scan ./some-repo --queries ./espyal-queries --format sarif   # SARIF 2.1.0
@@ -22,7 +21,8 @@ espyal rules list --queries ./espyal-queries
 ```
 
 `ESPYAL_QUERIES=/path/to/espyal-queries` works in place of `--queries`. Once both packages are published to npm,
-installing this package next to `espyal` (`npm install espyal espyal-queries`) will work too; neither is published yet.
+installing this package next to `espyal` will work too (globally, or in a tools directory outside the repositories you
+scan: a pack inside the scanned repository is refused); neither is published yet. Use espyal 0.2.0 or later.
 
 ## Compatibility
 
