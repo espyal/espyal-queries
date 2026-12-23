@@ -1,0 +1,15 @@
+on: pull_request_target
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - id: commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --jq '.[].commit.message' > /dev/null
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=triage
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .number
+      - run: echo "${{ steps.commits.outputs.ok }}"

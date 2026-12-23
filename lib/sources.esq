@@ -236,11 +236,18 @@ export const ghTyped = (c: string, fields: readonly string[]): string => {
     return `(regexp_matches(${c}.props, ${str(jq)}) OR (regexp_matches(${c}.props, ${str(json)}) AND NOT regexp_matches(${c}.props, '"(--jq|-q|--template|-t)"')))`;
 };
 
+/** Cypher condition: the `gh api` command `c` sends a write request to a REST endpoint (parameters `-f`/`-F`/`--input`
+ * make the method POST unless `--method GET`, or `--method` names a write method: GitHub CLI manual, gh api), so it
+ * prints the object it wrote, not data someone else wrote. GraphQL (`gh api graphql`) queries go by POST and stay
+ * sources. */
+export const ghApiWrite = (c: string): string =>
+    `(regexp_matches(${c}.props, '"args":\\\\["api",(.*,)?"(-f|-F|--field|--raw-field|--input|-X|--method)"') AND NOT regexp_matches(${c}.props, '"(-X|--method)","(GET|get)"') AND NOT ${c}.props CONTAINS '"args":["api","graphql"')`;
+
 /** S-CMD (gh form): the stdout of a `gh` command that prints pull request or issue data, unless it prints only typed
- * scalar fields (`ghTyped`: a PR number, a count, a SHA). An opaque command-output origin: nothing flows into it, so it
+ * scalar fields (`ghTyped`: a PR number, a count, a SHA) or is a REST write request (`ghApiWrite`). An opaque command-output origin: nothing flows into it, so it
  * is a start node only. The `git log`/`git diff` form needs an untrusted-checkout destination (S-CO) and is not here. */
 export const pullRequestCommandOutput: EsqSelector = {
-    cypher: `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE c.name = 'gh' AND s.name = 'stdout' AND (${GH_DATA.map((r) => `regexp_matches(c.props, '${r.replace(/\\/g, "\\\\")}')`).join(" OR ")}) AND NOT ${ghTyped("c", [...GH_SCALAR, ...GH_SHA])} RETURN s.id AS id, 'gh output' AS kind`,
+    cypher: `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE c.name = 'gh' AND s.name = 'stdout' AND (${GH_DATA.map((r) => `regexp_matches(c.props, '${r.replace(/\\/g, "\\\\")}')`).join(" OR ")}) AND NOT ${ghTyped("c", [...GH_SCALAR, ...GH_SHA])} AND NOT ${ghApiWrite("c")} RETURN s.id AS id, 'gh output' AS kind`,
 };
 
 // A jq program reading the context property `n` (under `github.event`) as a whole program argument: `.comment.body`,

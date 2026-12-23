@@ -1,0 +1,12 @@
+on: pull_request_target
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - id: commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api graphql -f query='query($n: Int!) { repository(owner: "o", name: "r") { pullRequest(number: $n) { body } } }' -F n="$PR"
+      - run: echo "${{ steps.commits.outputs.ok }}"
