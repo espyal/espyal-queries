@@ -1,0 +1,14 @@
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls" --jq '.[0].number')"
+          title="$(gh pr view "$pr" --json title --jq .title)"
+          curl --fail "$title"

@@ -195,21 +195,120 @@ export const headRefEnvironment: EsqSelector = {
  * `gh pr diff`, `gh pr list`, `gh issue view`, `gh api`), as regular expressions over the `args` prop. */
 const GH_DATA = ['"args":\\["pr","(view|diff|list)"', '"args":\\["issue","view"', '"args":\\["api"'];
 
-/** S-CMD (gh form): the stdout of a `gh` command that prints pull request or issue data. An opaque command-output
- * origin: nothing flows into it, so it is a start node only. The `git log`/`git diff` form needs an untrusted-checkout
- * destination (S-CO) and is not here. */
+/** Fields of gh's typed output whose values are numbers, booleans, enumerations, timestamps or node ids: one line,
+ * never starting with `-`, never attacker text (GitHub REST API and GitHub CLI `--json` field references). `GH_SHA`:
+ * commit SHAs, the same shape, but a revision selector (S-SEL keeps them). */
+export const GH_SCALAR = [
+    "number",
+    "id",
+    "node_id",
+    "state",
+    "draft",
+    "isDraft",
+    "merged",
+    "isCrossRepository",
+    "additions",
+    "deletions",
+    "changedFiles",
+    "changed_files",
+    "commits",
+    "comments",
+    "createdAt",
+    "updatedAt",
+    "closedAt",
+    "mergedAt",
+    "created_at",
+    "updated_at",
+    "mergeable",
+    "reviewDecision",
+    "user.id",
+    "author.id",
+];
+export const GH_SHA = ["headRefOid", "baseRefOid", "sha", "head.sha", "base.sha", "merge_commit_sha"];
+
+/** Cypher condition: the `gh` command `c` prints only fields of `fields`: its `--jq`/`-q` filter is one field path
+ * (`.number`, `.[0].number`, `.head.sha`), or, with no filter or template, its `--json` list names only such fields.
+ * shortcut: other jq programs (`.[] | .number`, object constructions) count as untyped text; upgrade when measured. */
+export const ghTyped = (c: string, fields: readonly string[]): string => {
+    const f = `(${fields.map((x) => x.replace(/\./g, "\\.")).join("|")})`;
+    const jq = `"(--jq|-q)","\\.(\\[[0-9]*\\])?\\.?${f}"`;
+    const json = `"--json","${f}(,${f})*"`;
+    return `(regexp_matches(${c}.props, ${str(jq)}) OR (regexp_matches(${c}.props, ${str(json)}) AND NOT regexp_matches(${c}.props, '"(--jq|-q|--template|-t)"')))`;
+};
+
+/** S-CMD (gh form): the stdout of a `gh` command that prints pull request or issue data, unless it prints only typed
+ * scalar fields (`ghTyped`: a PR number, a count, a SHA). An opaque command-output origin: nothing flows into it, so it
+ * is a start node only. The `git log`/`git diff` form needs an untrusted-checkout destination (S-CO) and is not here. */
 export const pullRequestCommandOutput: EsqSelector = {
-    cypher: `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE c.name = 'gh' AND s.name = 'stdout' AND (${GH_DATA.map((r) => `regexp_matches(c.props, '${r.replace(/\\/g, "\\\\")}')`).join(" OR ")}) RETURN s.id AS id, 'gh output' AS kind`,
+    cypher: `MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("s", "StandardStream")} WHERE c.name = 'gh' AND s.name = 'stdout' AND (${GH_DATA.map((r) => `regexp_matches(c.props, '${r.replace(/\\/g, "\\\\")}')`).join(" OR ")}) AND NOT ${ghTyped("c", [...GH_SCALAR, ...GH_SHA])} RETURN s.id AS id, 'gh output' AS kind`,
+};
+
+// A jq program reading the context property `n` (under `github.event`) as a whole program argument: `.comment.body`,
+// `.commits[].message`, `.` for the whole payload.
+const jqPath = (n: string) =>
+    n
+        .slice("github.event".length)
+        .split(".")
+        .slice(1)
+        .reduce((a, p) => a + (p === "*" ? "\\[[0-9]*\\]" : `\\.${p}`), "") || "\\.";
+/** Event payload groups (FIELDS, and WHOLE objects under `github.event`) as jq program regular expressions over a
+ * command's `args`: a field with any continuation (`.comment.body // ""`), a whole object alone or piped on. */
+const PAYLOAD = [
+    ...FIELDS.map((f) => ({
+        re: `(${f.names
+            .filter((n) => n.startsWith("github.event."))
+            .map(jqPath)
+            .join("|")})([^A-Za-z0-9_"][^"]*)?`,
+        events: [...f.privileged, ...f.unprivileged],
+    })),
+    ...WHOLE.filter((f) => f.names[0].startsWith("github.event")).map((f) => ({
+        re: `${jqPath(f.names[0])}([ |][^"]*)?`,
+        events: [...f.privileged, ...f.unprivileged],
+    })),
+].filter((g) => !g.re.startsWith("()"));
+
+/** S-PAYLOAD-SH: the output of `jq` reading the event payload file `$GITHUB_EVENT_PATH` (as an operand, by `<`, or
+ * piped from `cat`) with a program that selects an attacker-controlled field or a whole object containing one, where
+ * the workflow of the file (if it is one) has a trigger that supplies that field. Keyed as command output by
+ * `sourceKey` (X-UU-ONLY drops fork pull request events). shortcut: jq programs are matched as text (a field path at
+ * the start of the program), not parsed; upgrade when a measured case needs `--arg`-built paths. */
+export const eventPayloadReads: EsqSelector = {
+    cypher: `MATCH ${node("rv", "RunnerVariable")}-[:FLOWS_TO*1..8]->(x:Node) WHERE rv.name = 'GITHUB_EVENT_PATH'
+WITH DISTINCT x
+MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("o", "StandardStream")}
+WHERE c.name = 'jq' AND o.name = 'stdout' AND (x.id = c.id OR (x.type = 'StandardStream' AND x.name = 'stdin' AND EXISTS { MATCH (c)-[:DECLARES]->(x) }))
+  AND (${PAYLOAD.map((g) => `(regexp_matches(c.props, ${str(`[\\[,]"${g.re}"`)}) AND NOT EXISTS { MATCH ${node("w", "Workflow")} WHERE w.file = c.file AND NOT EXISTS { MATCH (w)-[:HAS_TRIGGER]->(t:Node) WHERE t.name IN ${strs(g.events)} } })`).join(" OR ")})
+RETURN DISTINCT o.id AS id, 'event payload (jq)' AS kind`,
+};
+
+/** A `git` command `f` that fetches a pull request ref: a static `pull/…` refspec, or a word with a `pull/` literal
+ * (`"refs/pull/$PR/head"`), as checkout.esq's zero-hop selectors (kept in step). */
+const prFetch = (f: string) =>
+    `(regexp_matches(${f}.props, '"args":\\\\["(fetch|pull)",.*"[^"]*pull/') OR EXISTS { MATCH (pw:Node {type: 'Word'})-[:FLOWS_TO]->(${f}), (pw)-[:SON]->(pl:Node {type: 'Lit'}) WHERE pl.value CONTAINS 'pull/' } OR EXISTS { MATCH (pw:Node {type: 'Word'})-[:FLOWS_TO]->(${f}), (pw)-[:SON]->(:Node {type: 'DblQuoted'})-[:SON]->(pl:Node {type: 'Lit'}) WHERE pl.value CONTAINS 'pull/' })`;
+
+/** S-PR-FILE (deferred F11, the fetched form): the output of `git show` / `git cat-file -p` of a file at `FETCH_HEAD`
+ * or a `pull/…` ref (`git show FETCH_HEAD:path`) after a fetch of a pull request ref earlier in the same job script:
+ * the content of a file the pull request author wrote. Keyed as command output (X-UU-ONLY drops fork pull request
+ * events). shortcut: a file read from a pull request checkout directory (`jq . pr/x.json`) is not a source yet. */
+export const pullRequestFileContent: EsqSelector = {
+    cypher: `MATCH ${node("f", "ShellCommand")}, ${node("sc", "Script")} WHERE f.name = 'git' AND f.file = sc.file AND sc.startOffset <= f.startOffset AND sc.endOffset >= f.endOffset AND ${prFetch("f")}
+WITH DISTINCT f, sc
+MATCH ${node("c", "ShellCommand")}-[:DECLARES]->${node("o", "StandardStream")}
+WHERE c.name = 'git' AND o.name = 'stdout' AND c.file = sc.file AND c.startOffset > f.endOffset AND c.endOffset <= sc.endOffset
+  AND regexp_matches(c.props, '"args":\\\\["(show|cat-file)",(.*,)?"(FETCH_HEAD|[^"]*pull/[^"]*):')
+RETURN DISTINCT o.id AS id, 'pull request file' AS kind`,
 };
 
 /** U (spec §5.0) as far as this module defines it: S-EVT (fields and whole objects, S-PAYLOAD-JS), S-HEADREF-ENV,
- * S-CMD (gh). Gap: the resource sources S-CO, S-ART, S-CACHE belong to checkout.esq / resources.esq, which do not
+ * S-CMD (gh), S-PAYLOAD-SH, S-PR-FILE. Gap: the resource sources S-CO, S-ART, S-CACHE belong to checkout.esq / resources.esq, which do not
  * exist yet. */
 export const untrustedInputs: EsqSelector[] = [
     untrustedEventFields,
     untrustedEventObjects,
     headRefEnvironment,
     pullRequestCommandOutput,
+    eventPayloadReads,
+    pullRequestFileContent,
 ];
 
 /** S-INPUT (spec §2.1), sources only of `injection/low-trust-input`: `workflow_dispatch` inputs and

@@ -1,0 +1,12 @@
+on:
+  issue_comment:
+    types: [created]
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          body="$(jq -r '.comment.id' "$GITHUB_EVENT_PATH")"
+          echo "NOTE=$body" >> "$GITHUB_ENV"
+          cat "$GITHUB_EVENT_PATH" | jq -r .issue.number >> "$GITHUB_PATH"
+          jq -r .pull_request.title < "$GITHUB_EVENT_PATH" >> "$GITHUB_PATH"
