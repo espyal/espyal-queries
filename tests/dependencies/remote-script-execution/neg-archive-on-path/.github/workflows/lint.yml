@@ -1,0 +1,10 @@
+on: push
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL -o "$RUNNER_TEMP/data.tgz" https://downloads.example.com/latest/data.tgz
+          tar -tzf "$RUNNER_TEMP/data.tgz"
+      - run: make check

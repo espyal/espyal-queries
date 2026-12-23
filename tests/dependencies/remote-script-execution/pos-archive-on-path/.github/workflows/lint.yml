@@ -1,0 +1,10 @@
+on: push
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -fsSL -o "$RUNNER_TEMP/tool.tgz" https://downloads.example.com/latest/tool-linux.tgz
+          tar -xzf "$RUNNER_TEMP/tool.tgz" -C "$RUNNER_TEMP/tool"
+          echo "$RUNNER_TEMP/tool/bin" >> "$GITHUB_PATH"
+      - run: tool check .

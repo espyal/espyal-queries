@@ -28,13 +28,26 @@ const downloadedThenRun = `MATCH (x:Node {type: 'ShellCommand'})-[:CALLS_SCRIPT]
 WITH x, ${p} AS p
 MATCH (c:Node {type: 'ShellCommand'}) WHERE c.name IN ['curl', 'wget'] AND c.file = x.file AND c.endOffset <= x.startOffset AND (${written.join(" OR ")})`;
 
+// A tool installed from the network: in one inline script, a fetcher saves a file (an output option or a redirection),
+// unzip(1) or tar(1) -x extracts an archive later, and a directory is then appended to GITHUB_PATH, so later steps run
+// the downloaded programs by name (GitHub Docs, workflow commands: GITHUB_PATH). Paths are often computed
+// ($RUNNER_TEMP/…), so the three are tied by their order in the script, not by path text. Zero-hop (decision Q5): the
+// GITHUB_PATH write is source and sink.
+const SAVES = `regexp_matches(c.props, '"(-[a-zA-Z]*[oO]|--output|--output-document|--remote-name)"') OR EXISTS { MATCH (c)-[:DECLARES]->(:Node {type: 'FileWrite'}) }`;
+const installedOnPath = `MATCH (sc:Node {type: 'Script'}), (c:Node {type: 'ShellCommand'}) WHERE c.name IN ['curl', 'wget'] AND c.file = sc.file AND c.startOffset >= sc.startOffset AND c.endOffset <= sc.endOffset AND (${SAVES})
+WITH DISTINCT sc, c
+MATCH (u:Node {type: 'ShellCommand'}) WHERE u.file = sc.file AND u.startOffset > c.endOffset AND u.endOffset <= sc.endOffset AND (u.name = 'unzip' OR (u.name = 'tar' AND regexp_matches(u.props, '"args":\\\\["(-?[a-zA-Z]*x[a-zA-Z]*|--extract)"')))
+WITH DISTINCT sc, u
+MATCH (f:Node {type: 'FileWrite'}), (rv:Node {type: 'RunnerVariable', name: 'GITHUB_PATH'}) WHERE f.file = sc.file AND f.startOffset > u.endOffset AND f.endOffset <= sc.endOffset AND f.props CONTAINS concat('"target":"', rv.id, '"')
+RETURN DISTINCT f.id AS id, 'downloaded tool on PATH' AS kind`;
+
 export default {
     id: "dependencies/remote-script-execution",
     kind: "flow",
     name: "Remote content executed without an integrity check",
     message: "Content downloaded from the network at run time is executed by this command",
     description:
-        "A script fetched with curl, wget or gh at run time is executed: piped into a shell or an interpreter reading code from standard input (curl … | bash, curl … | python3 -), substituted into a shell's code operand (sh -c \"$(curl …)\", bash <(curl …)), or saved to a file (-o, -O, a redirection, wget's default file name) and then run or sourced. Whoever controls the URL's content (the server, a compromised release, a DNS or TLS failure) runs code in the job, with its secrets and token; nothing pins what was reviewed.",
+        "A script fetched with curl, wget or gh at run time is executed (or a downloaded archive is extracted and put on PATH through GITHUB_PATH, so later steps run its programs): piped into a shell or an interpreter reading code from standard input (curl … | bash, curl … | python3 -), substituted into a shell's code operand (sh -c \"$(curl …)\", bash <(curl …)), or saved to a file (-o, -O, a redirection, wget's default file name) and then run or sourced. Whoever controls the URL's content (the server, a compromised release, a DNS or TLS failure) runs code in the job, with its secrets and token; nothing pins what was reviewed.",
     invariant: "Only code whose content is pinned or verified runs in a workflow.",
     severity: "high",
     cwe: ["CWE-494", "CWE-829"],
@@ -48,6 +61,7 @@ export default {
         cypher: [
             `MATCH (c:Node {type: 'ShellCommand'})-[:DECLARES]->(o:Node {type: 'StandardStream', name: 'stdout'}) WHERE ${programIn("c", FETCH)} RETURN o.id AS id, c.name AS kind`,
             `${downloadedThenRun} RETURN DISTINCT x.id AS id, 'downloaded file' AS kind`,
+            installedOnPath,
         ],
     },
     sinks: {
@@ -60,6 +74,7 @@ export default {
             `MATCH (x:Node {type: 'ShellCommand'}) WHERE x.props CONTAINS '"evaluates":true' OR (regexp_matches(x.props, '"kind":"(script|interpreter|source)"') AND regexp_matches(x.props, '"args":\\\\[(null|"-[ce]",null)')) RETURN x.id AS id`,
             // K-SOURCED-FILE / K-EXEC-WS: the downloaded file run or sourced (zero-hop, decision Q5).
             `${downloadedThenRun} RETURN DISTINCT x.id AS id`,
+            installedOnPath,
         ],
     },
     interceptors: [
