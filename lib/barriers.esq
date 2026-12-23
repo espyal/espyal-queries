@@ -6,7 +6,7 @@
 // class, not the value), double quotes on `$VAR` for code sinks, `toJSON`/`format`/`join`/`fromJSON`/`tr`/`sed`/`jq`
 // and every other transform, and `if:` guards (annotations only).
 import type { EsqBarrier } from "espyal/query";
-import { node, pathEdge, prop, str, strs } from "./cypher.esq";
+import { node, onPath, pathEdge, prop, str, strs } from "./cypher.esq";
 import { AUTHOR_FIELD, OPTPROG, RANDOM, WRITE_ASSOCIATIONS, isDangerEnv, programIn } from "./catalogs.esq";
 import { inside } from "./contexts.esq";
 import { REF_NAMES, sourceKey } from "./sources.esq";
@@ -223,9 +223,10 @@ export const VALUE_OPTIONS: Record<string, string[]> = {
 
 /** B-VALUE-SLOT (interceptor barrier, `injection/argument` form b): the argument word directly follows a literal option
  * of the program that takes a separate value (C-VALUEOPT), so the program reads it as that value, not as an option.
- * Not when the value is split into several words. */
+ * Not when the value is split into several words, nor for a `${{ }}` spliced into the script text (it can close the
+ * quotes and add words). */
 export const valueSlot = `MATCH (w:Node {id: $sink})<-[a:SON]-(ce:Node)<-[:DERIVED_FROM]-${node("c", "ShellCommand")}
-WHERE a.key = 'args' AND c.name IN ${strs(Object.keys(VALUE_OPTIONS))} AND ${noSplit}
+WHERE a.key = 'args' AND c.name IN ${strs(Object.keys(VALUE_OPTIONS))} AND ${noSplit} AND NOT ${onPath("p.type = 'Interpolation'")}
 WITH c, ce, a.idx AS ai
 MATCH (ce)-[b:SON]->${node("d", "Word")}-[:SON]->${node("l", "Lit")}
 WHERE b.key = 'args' AND b.idx = ai - 1 AND b.idx >= 1 AND concat(c.name, ' ', l.value) IN ${strs(Object.entries(VALUE_OPTIONS).flatMap(([p, os]) => os.map((o) => `${p} ${o}`)))}
