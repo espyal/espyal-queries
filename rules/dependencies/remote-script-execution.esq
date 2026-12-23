@@ -28,17 +28,21 @@ const downloadedThenRun = `MATCH (x:Node {type: 'ShellCommand'})-[:CALLS_SCRIPT]
 WITH x, ${p} AS p
 MATCH (c:Node {type: 'ShellCommand'}) WHERE c.name IN ['curl', 'wget'] AND c.file = x.file AND c.endOffset <= x.startOffset AND (${written.join(" OR ")})`;
 
+// A checksum or signature verification command `v` (sha256sum/sha512sum/shasum -c, gpg --verify, cosign verify).
+const INTEGRITY = `((v.name IN ['sha256sum', 'sha512sum', 'shasum'] AND regexp_matches(v.props, '"(-c|--check)"')) OR (v.name = 'gpg' AND v.props CONTAINS '"--verify"') OR (v.name = 'cosign' AND regexp_matches(v.props, '"args":\\\\["verify')))`;
 // A tool installed from the network: in one inline script, a fetcher saves a file (an output option or a redirection),
 // unzip(1) or tar(1) -x extracts an archive later, and a directory is then appended to GITHUB_PATH, so later steps run
 // the downloaded programs by name (GitHub Docs, workflow commands: GITHUB_PATH). Paths are often computed
 // ($RUNNER_TEMP/…), so the three are tied by their order in the script, not by path text. Zero-hop (decision Q5): the
-// GITHUB_PATH write is source and sink.
+// GITHUB_PATH write is source and sink. A verification of the download between the two is a barrier here (the
+// archive's programs run only after the check passed).
 const SAVES = `regexp_matches(c.props, '"(-[a-zA-Z]*[oO]|--output|--output-document|--remote-name)"') OR EXISTS { MATCH (c)-[:DECLARES]->(:Node {type: 'FileWrite'}) }`;
 const installedOnPath = `MATCH (sc:Node {type: 'Script'}), (c:Node {type: 'ShellCommand'}) WHERE c.name IN ['curl', 'wget'] AND c.file = sc.file AND c.startOffset >= sc.startOffset AND c.endOffset <= sc.endOffset AND (${SAVES})
 WITH DISTINCT sc, c
 MATCH (u:Node {type: 'ShellCommand'}) WHERE u.file = sc.file AND u.startOffset > c.endOffset AND u.endOffset <= sc.endOffset AND (u.name = 'unzip' OR (u.name = 'tar' AND regexp_matches(u.props, '"args":\\\\["(-?[a-zA-Z]*x[a-zA-Z]*|--extract)"')))
-WITH DISTINCT sc, u
+WITH DISTINCT sc, c, u
 MATCH (f:Node {type: 'FileWrite'}), (rv:Node {type: 'RunnerVariable', name: 'GITHUB_PATH'}) WHERE f.file = sc.file AND f.startOffset > u.endOffset AND f.endOffset <= sc.endOffset AND f.props CONTAINS concat('"target":"', rv.id, '"')
+  AND NOT EXISTS { MATCH (v:Node {type: 'ShellCommand'}) WHERE v.file = sc.file AND v.startOffset > c.endOffset AND v.endOffset < f.startOffset AND ${INTEGRITY} }
 RETURN DISTINCT f.id AS id, 'downloaded tool on PATH' AS kind`;
 
 export default {
@@ -79,7 +83,7 @@ export default {
     },
     interceptors: [
         // A checksum or signature verification of the download before it runs: control evidence, not a transformation.
-        `MATCH (s:Node {id: $sink}), (v:Node {type: 'ShellCommand'}) WHERE v.file = s.file AND v.endOffset <= s.startOffset AND ((v.name IN ['sha256sum', 'sha512sum', 'shasum'] AND regexp_matches(v.props, '"(-c|--check)"')) OR (v.name = 'gpg' AND v.props CONTAINS '"--verify"') OR (v.name = 'cosign' AND regexp_matches(v.props, '"args":\\\\["verify'))) RETURN v.id AS id, 'guard' AS kind, concat('integrity check: ', v.name, ' verifies a download before this command') AS text`,
+        `MATCH (s:Node {id: $sink}), (v:Node {type: 'ShellCommand'}) WHERE v.file = s.file AND v.endOffset <= s.startOffset AND ${INTEGRITY} RETURN v.id AS id, 'guard' AS kind, concat('integrity check: ', v.name, ' verifies a download before this command') AS text`,
     ],
     accept: "possible",
     limitations: [
