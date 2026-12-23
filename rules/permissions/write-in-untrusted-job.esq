@@ -30,13 +30,13 @@ export default {
             cypher: `MATCH (j:Node {type: 'Job'}) WHERE NOT ${onlyUnprivileged("j")}
 ${effectivePermission("j", "p")} AND ${grantsWrite("p")} AND p.name <> 'id-token'
 ${untrustedIn("j", "x")}
-WITH p, collect(DISTINCT x.id) AS ev RETURN p.id AS id, ev AS evidence`,
+WITH p, list_sort(collect(DISTINCT x.id)) AS ev RETURN p.id AS id, ev AS evidence`,
         },
         {
             // No permissions: anywhere: the repository default, which may be read-write (a setting), at the job.
             cypher: `MATCH (j:Node {type: 'Job'}) WHERE NOT ${onlyUnprivileged("j")} AND ${unknownDefault("j")}
 ${untrustedIn("j", "x")}
-WITH j, collect(DISTINCT x.id) AS ev RETURN j.id AS id, 'possible' AS certainty, ev AS evidence`,
+WITH j, list_sort(collect(DISTINCT x.id)) AS ev RETURN j.id AS id, 'possible' AS certainty, ev AS evidence`,
         },
     ],
     limitations: [
