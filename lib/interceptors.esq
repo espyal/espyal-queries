@@ -15,8 +15,9 @@ const guarding = (x: string, types: string[]) =>
     `MATCH (s:Node {id: $sink}), (${x}:Node) WHERE ${x}.type IN ${strs(types)} AND ((${inside("s", x)}) OR (${x}.type = 'Job' AND ${onPath(inside("p", x))}))`;
 
 /** Identity checks in an `if:` (C-ACTOR fields, the commenter's association, the pull request author, same-repository
- * checks): they restrict who triggers the run, but actor checks are spoofable and none is a barrier (GitHub Security
- * Lab Part 4: "Relying solely on actor checks … is ineffective"). */
+ * checks): they restrict who triggers the run, but actor checks are spoofable, so for the injection rules none is a
+ * barrier (GitHub Security Lab Part 4: "Relying solely on actor checks … is ineffective"). The untrusted-checkout rules
+ * take the exact code-origin forms as barriers (barriers.esq `codeOrigin`). */
 export const GUARD_FIELDS = [
     ...ACTOR_FIELDS,
     ...ASSOCIATION_FIELDS,

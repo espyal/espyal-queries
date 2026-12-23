@@ -53,13 +53,20 @@ export const secretEnv = (owner: "Workflow" | "Job"): string =>
 /** Privileged triggers whose usual purpose needs no privilege (spec §5.7 `triggers/unneeded-privileged-trigger`). */
 export const AVOIDABLE_TRIGGERS = ["pull_request_target", "workflow_run", "issue_comment"];
 
+/** Cypher condition: a step of job `j` saves a dependency cache (`actions/cache`, whose post step saves, or
+ * `actions/cache/save`): under these triggers the run writes the default branch's cache scope, which a fork pull request
+ * run cannot (GitHub Docs, "Dependency caching": restrictions for accessing a cache), so the trigger's privilege is used. */
+const savesCache = (j: string): string =>
+    `EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node {type: 'Step'})-[:CALLS_ACTION]->(cr:Node) WHERE lower(cr.name) STARTS WITH 'actions/cache@' OR lower(cr.name) STARTS WITH 'actions/cache/save@' }`;
+
 /** Rows: an AVOIDABLE_TRIGGERS `Trigger` of a workflow none of whose jobs uses a secret other than `GITHUB_TOKEN`
- * (read, in scope through env:, passed with secrets: inherit) or holds a declared write scope. `undeclared` false:
+ * (read, in scope through env:, passed with secrets: inherit), holds a declared write scope or saves a dependency
+ * cache. `undeclared` false:
  * every job declares its permissions (directly or by the workflow); true: some job has the repository default, which
  * may be write, so the row is only `possible`. */
 export const unneededTrigger = (undeclared: boolean): string =>
     `MATCH (w:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(t:Node) WHERE t.name IN ${strs(AVOIDABLE_TRIGGERS)}
-AND NOT EXISTS { MATCH (w)-[:HAS_JOB]->(uj:Node) WHERE ${usesSecret("uj")} OR ${hasWrite("uj")} }
+AND NOT EXISTS { MATCH (w)-[:HAS_JOB]->(uj:Node) WHERE ${usesSecret("uj")} OR ${hasWrite("uj")} OR ${savesCache("uj")} }
 AND ${undeclared ? "" : "NOT "}EXISTS { MATCH (w)-[:HAS_JOB]->(dj:Node) WHERE ${unknownDefault("dj")} }
 RETURN t.id AS id, t.name AS kind${undeclared ? ", 'possible' AS certainty" : ""}`;
 

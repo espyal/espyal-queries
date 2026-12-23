@@ -1,0 +1,11 @@
+on: issue_comment
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NUMBER: ${{ github.event.comment.body }}
+        run: |
+          [[ "$NUMBER" =~ ^[0-9]+$ ]] || exit 1
+          echo "PR_NUMBER=$NUMBER" >> "$GITHUB_ENV"
+      - run: make preview

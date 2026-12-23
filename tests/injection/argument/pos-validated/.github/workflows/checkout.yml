@@ -1,0 +1,11 @@
+on: issue_comment
+jobs:
+  checkout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          REF: ${{ github.event.comment.body }}
+        run: |
+          [[ "$REF" =~ ^[A-Za-z0-9._-]+$ ]] || exit 1
+          git checkout "$REF"

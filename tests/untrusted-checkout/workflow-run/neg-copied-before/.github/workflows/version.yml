@@ -1,0 +1,18 @@
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p ../trusted
+          cp ./ci/version.sh ../trusted
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - run: |
+
+          ../trusted/version.sh

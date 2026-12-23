@@ -1,9 +1,15 @@
 import type { EsqFlowRule } from "espyal/query";
 import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, commandArgument } from "../../lib/sinks.esq";
-import { dashDash, literalPrefix, textBarriers } from "../../lib/barriers.esq";
+import { dashDash, literalPrefix, textBarriers, valueSlot } from "../../lib/barriers.esq";
 import { iGuard } from "../../lib/interceptors.esq";
-import { xEventGate, xNotArgumentForm, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import {
+    xEventGate,
+    xNotArgumentForm,
+    xUnprivilegedOnly,
+    xBenignMember,
+    xValidatedArgument,
+} from "../../lib/exclusions.esq";
 import { apiResponses, xApiUnprivilegedOnly } from "../../lib/javascript.esq";
 
 export default {
@@ -27,13 +33,22 @@ export default {
     sources: [...untrustedInputs, apiResponses],
     sinks: commandArgument,
     barriers: textBarriers,
-    interceptors: [dashDash, literalPrefix, iGuard],
-    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xNotArgumentForm, xBenignMember],
+    interceptors: [dashDash, literalPrefix, valueSlot, iGuard],
+    exclusions: [
+        xEventGate,
+        xUnprivilegedOnly,
+        xApiUnprivilegedOnly,
+        xNotArgumentForm,
+        xBenignMember,
+        xValidatedArgument,
+    ],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [
         "Arguments built inside JavaScript (argument vectors of child_process and @actions/exec) are judged by injection/javascript-argument; unparsed languages (Python subprocess) are not judged; options passed through with: to external actions end as external-input.",
         "Whether the program honours -- comes from catalog C-OPTPROG; programs outside it get form (a) only.",
+        "A value checked fail-closed against an anchored allowlist ([[ $V =~ ^…$ ]] || exit) that cannot start with - is not reported; a case or test comparison with literal words makes the value a constant.",
+        "A value in the slot of an option that takes a separate value (catalog C-VALUEOPT, gh and git) is suppressed; options outside the catalog, and boolean options followed by an operand, are still reported.",
     ],
     remediation:
         'Quote expansions ("$VALUE"), put -- before positional operands (git checkout -- "$REF"), and validate the format (e.g. a ref-name pattern) before use.',

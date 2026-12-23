@@ -18,6 +18,15 @@ const under0 = (x: string, dest: string) =>
 const workdirUnder = (x: string, dest: string) =>
     `EXISTS { MATCH (sc:Node {type: 'Script'}) WHERE ${inside(x, "sc")} AND regexp_matches(sc.props, concat('"workingDirectory":"(\\\\./)*', ${dest}, '(/[^"]*)?"')) }`;
 
+/** Cypher condition (over `x`, its script path `xpath` and directory `xdir`): the script lies outside the workspace (an
+ * absolute path, or `../` from the workspace root) in a directory a cp, mv, install or rsync of job `j` wrote before
+ * the checkout `after`, and no command between the checkout and `x` names that directory: a copy made before the
+ * untrusted code arrived (exec-outside-checkout-dest). */
+const copiedBefore = (after: string, j: string) =>
+    `(xdir <> '' AND (xpath STARTS WITH '/' OR (xpath STARTS WITH '../' AND NOT x.props CONTAINS '"cwd":'))
+  AND EXISTS { MATCH (pc:Node {type: 'ShellCommand'}) WHERE pc.file = ${j}.file AND pc.startOffset >= ${j}.startOffset AND pc.endOffset <= ${after}.startOffset AND pc.name IN ['cp', 'mv', 'install', 'rsync'] AND (pc.props CONTAINS concat('"', xdir, '"') OR pc.props CONTAINS concat('"', xdir, '/"') OR pc.props CONTAINS concat('"', xpath, '"')) }
+  AND NOT EXISTS { MATCH (qc:Node {type: 'ShellCommand'}) WHERE qc.file = ${j}.file AND qc.startOffset > ${after}.endOffset AND qc.startOffset < x.startOffset AND qc.props CONTAINS concat('"', xdir) })`;
+
 /** Clauses binding `x` to each K-EXEC-WS of job `j` after node `after` (spec §2.3): a later command of the job's scripts that runs repository code (C-WSEXEC, or a script,
  * interpreter or `source` command running a file, i.e. with a `path` prop) in or from `dest`, or the `uses: ./…`
  * value of a later step whose local action lies under `dest`. `carry`: the variables to keep. Only the job's own
@@ -29,7 +38,9 @@ export const execRows = (after: string, j: string, dest: string, carry: string):
     return `MATCH (x:Node) WHERE x.type IN ['ShellCommand', 'Scalar'] AND x.file = ${j}.file AND x.startOffset > ${after}.endOffset AND x.endOffset <= ${j}.endOffset
 WITH ${keep}, x, x.startOffset > ${after}.endOffset AND x.type = 'ShellCommand' AND (${programIn("x", WSEXEC)} OR regexp_matches(x.props, '"kind":"(script|interpreter|source)".*"path":')) AS runs, ${under0("x", dest)} AS here
 WITH ${keep}, x, runs, here, x.startOffset > ${after}.endOffset AND x.type = 'Scalar' AND x.value STARTS WITH './' AND (${dest} = '.' OR x.value STARTS WITH concat('./', ${dest}, '/')) AS local
-WITH ${keep}, x, runs, here, local WHERE (runs AND here) OR (runs AND ${workdirUnder("x", dest)}) OR (local AND EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node {type: 'Step'})-[:DERIVED_FROM]->(:Node {type: 'YAMLMap'})-[:SON]->(lp:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'uses'}), (lp)-[:HAS_VALUE]->(x) })`;
+WITH ${keep}, x, runs, here, local, split_part(split_part(x.props, '"path":"', 2), '"', 1) AS xpath
+WITH ${keep}, x, runs, here, local, xpath, list_to_string('/', list_slice(string_split(xpath, '/'), 1, size(string_split(xpath, '/')) - 1)) AS xdir
+WHERE (runs AND here AND NOT (${dest} = '.' AND ${copiedBefore(after, j)})) OR (runs AND ${workdirUnder("x", dest)}) OR (local AND EXISTS { MATCH (${j})-[:HAS_STEP]->(:Node {type: 'Step'})-[:DERIVED_FROM]->(:Node {type: 'YAMLMap'})-[:SON]->(lp:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'uses'}), (lp)-[:HAS_VALUE]->(x) })`;
 };
 
 /** `WITH … RETURN` tail: the earliest `x` (by offset) per `key`, as `anchor`. */

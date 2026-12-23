@@ -5,8 +5,10 @@ jobs:
   triage:
     runs-on: ubuntu-latest
     steps:
-      - env:
+      - id: log
+        env:
           TITLE: ${{ github.event.issue.title }}
         run: |
           echo "Triaging $TITLE"
           echo issue "$TITLE"
+      - run: echo "${{ steps.log.outputs.result }}"

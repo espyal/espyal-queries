@@ -3,7 +3,7 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, envFile } from "../../lib/sinks.esq";
 import { envFileBarriers, textBarriers } from "../../lib/barriers.esq";
 import { guards } from "../../lib/interceptors.esq";
-import { xEventGate, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import { xEventGate, xUnprivilegedOnly, xBenignMember, xOneLineRecord } from "../../lib/exclusions.esq";
 import { apiResponses, xApiUnprivilegedOnly } from "../../lib/javascript.esq";
 
 export default {
@@ -29,12 +29,13 @@ export default {
     sinks: envFile,
     barriers: textBarriers,
     interceptors: [...envFileBarriers, ...guards],
-    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xBenignMember],
+    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xBenignMember, xOneLineRecord],
     unknowns: [...INJECTION_UNKNOWNS],
     accept: "possible",
     limitations: [
         "GITHUB_ENV writes by unparsed programs are invisible; the deprecated ::set-env:: command is reported by injection/unsecure-commands-enabled instead.",
         "Without the runner layer the record's format and name are unknown, so no record barrier applies and more is reported.",
+        "A value cut to one line on its way (read, head -n 1, tr -cd without newline, word splitting, a jq first line, a fail-closed [[ =~ ^…$ ]] allowlist check) and written as a line record of a static, non-dangerous name is not reported; single-line sources such as titles are reported (only ref names have a barrier).",
         "A heredoc delimiter counts as random when a random source's output reaches the record's writes; which segment it fills is not checked.",
     ],
     remediation:

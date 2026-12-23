@@ -1,0 +1,9 @@
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "setup"
+      - env:
+          BODY: ${{ github.event.issue.body }}
+        run: echo "$BODY"

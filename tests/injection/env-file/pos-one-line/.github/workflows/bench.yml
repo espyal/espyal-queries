@@ -1,0 +1,11 @@
+on: issue_comment
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          COMMENT: ${{ github.event.comment.body }}
+        run: |
+          target="$(printf '%s\n' "${COMMENT#/bench }" | head -c 64)"
+          echo "BENCH_TARGET=$target" >> "$GITHUB_ENV"
+      - run: make bench

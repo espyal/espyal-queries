@@ -1,7 +1,16 @@
-// Shared exclusions (spec §5.0): annotation queries (params $source, $sink, $path) whose any row drops a finding.
+// Shared exclusions (spec §5.0): annotation queries (params $source, $sink, $path) that drop a finding when they return
+// a row. One that reads `$path` drops it only when it returns a row on every witness path (the engine tries up to 16).
 import { node, onPath, pathEdge, prop, str, strs } from "./cypher.esq";
-import { OPTPROG } from "./catalogs.esq";
-import { effectivePermission, grantsWrite, inside, onlyUnprivileged, unknownDefault } from "./contexts.esq";
+import { ENVDUMP, OPTPROG, programIn } from "./catalogs.esq";
+import {
+    approvalGates,
+    effectivePermission,
+    grantsWrite,
+    inside,
+    onlyUnprivileged,
+    unknownDefault,
+} from "./contexts.esq";
+import { COMMENTER_ASSOCIATION, associationCheck, noUnsafeRecord, records, safeEnvName } from "./barriers.esq";
 import {
     REF_NAMES,
     SINGLE_LINE,
@@ -77,15 +86,79 @@ RETURN sname AS id`;
  * sinks that need one of them (workflow commands, line-format records). */
 export const xRefNameLine = `MATCH (src:Node {id: $source}) WITH src, ${sourceKey} AS k WHERE k IN ${strs(REF_NAMES)} RETURN src.id AS id`;
 
-/** X-MID-LINE (decision Q19, `injection/workflow-command` only): the source cannot contain a newline (sources.esq
- * SINGLE_LINE) and `echo` prints it after other text on the same line: an earlier argument word (not an option), or
- * literal text at the start of its own word. The runner reads a workflow command only at the start of a line (GitHub
- * Docs, workflow commands), so such a value cannot start one. Not when `echo` has `-e` (escapes such as `\n` in the
- * value become newlines). `printf`, filters and JavaScript printing are kept. */
-export const xMidLine = `MATCH (src:Node {id: $source})
-WITH src, ${sourceKey} AS k
-WHERE k IN ${strs(SINGLE_LINE)}
-MATCH ${node("c", "ShellCommand")}-[:DECLARES]->(s:Node {id: $sink})
+// ---- Newline-free values (decision Q19; transforms on the path) ---------------------------------------------------
+
+// The standard output (`o` = 'stdout') or input of a command `prog` is on the path and its props match the regular
+// expression `rx` (over the JSON props, where a backslash in an argument is written as two). In these expressions a
+// backslash is matched as `\x5c`: LadybugDB's string literal and regex layers do not round-trip `\\\\`.
+const streamOf = (prog: string, o: string, rx: string, not = false) =>
+    `EXISTS { MATCH (fc:Node {type: 'ShellCommand', name: ${str(prog)}})-[:DECLARES]->(fo:Node {type: 'StandardStream', name: ${str(o)}}) WHERE fo.id IN $path AND ${not ? "NOT " : ""}regexp_matches(fc.props, ${str(rx)}) }`;
+// The `=~` test whose left operand is the path's word `w` (the engine routes a variable through that operand on the
+// branch where the test held: a fail-closed check such as `[[ $V =~ ^[0-9]+$ ]] || exit`), with its unquoted pattern
+// `<text>$` (the parser gives the final `$` its own literal part) satisfying `cond(<Cypher string>)`.
+const validatedOperand = (w: string, cond: (pat: string) => string) =>
+    `EXISTS { MATCH (bt:Node {type: 'BinaryTest'})-[xa:SON]->(${w}), (bt)-[ya:SON]->(y:Node {type: 'Word'})-[p0:SON]->(l0:Node {type: 'Lit'}), (y)-[p1:SON]->(l1:Node {type: 'Lit'})
+WHERE xa.key = 'x' AND ya.key = 'y' AND ${prop("bt", "opName", "TsReMatch")} AND p0.key = 'parts' AND p0.idx = 0 AND p1.key = 'parts' AND p1.idx = 1 AND l1.value = '$'
+  AND NOT EXISTS { MATCH (y)-[p2:SON]->(:Node) WHERE p2.idx >= 2 } AND ${cond("concat(l0.value, '$')")} }`;
+// An anchored allowlist: `^`, then letters, digits and `_.,:/@+=-` (outside brackets without `.` and `+`), alphanumeric
+// classes, one level of groups with alternatives, and quantifiers, then `$`. No `.` wildcard, negated class, space or
+// escape: a value that matches has no newline, blank or shell metacharacter (POSIX.1-2017 ERE, as bash =~ uses).
+const ATOM = String.raw`(\[([A-Za-z0-9_.,:/@+=-]|\[:(alnum|alpha|digit|upper|lower|xdigit):\])+\]|[A-Za-z0-9_,:/@=-])([+*?]|\{[0-9]+(,[0-9]*)?\})?`;
+const ALLOWLIST =
+    String.raw`^\^(` +
+    ATOM +
+    String.raw`|\((` +
+    ATOM +
+    String.raw`)+(\|(` +
+    ATOM +
+    String.raw`)+)*\)([+*?]|\{[0-9]+(,[0-9]*)?\})?)+\$$`;
+/** Cypher condition over `$path`: the value passed a fail-closed `=~` check against an anchored allowlist. `noDash`:
+ * also its first character cannot be `-` (no first atom of the pattern or of an alternative is `-` or a bracket with a
+ * literal `-`). */
+const validated = (noDash: boolean) =>
+    `EXISTS { MATCH (vw:Node {type: 'Word'}) WHERE vw.id IN $path AND ${validatedOperand(
+        "vw",
+        (pat) =>
+            `regexp_matches(${pat}, ${str(ALLOWLIST)})${noDash ? ` AND NOT regexp_matches(${pat}, ${str(String.raw`(^\^\(*|\|)(-|\[-|\[([^\]\[]|\[:[a-z]+:\])*-\])`)})` : ""}`
+    )} }`;
+
+// A tr set that names no newline: letters, digits, a few punctuation characters and character classes without one.
+const NO_NEWLINE_SET = String.raw`([A-Za-z0-9_.,:/@+=%-]|\[:(alnum|alpha|digit|upper|lower|xdigit|punct|graph|print|blank):\])+`;
+/** Cypher condition over `$path` (with `s` the sink): the value passed a transform that leaves at most one line of it.
+ * - `read` without `-d`/`-N`: one line, its newline removed (GNU Bash manual, `read`);
+ * - `head -n 1`: the first line (POSIX.1-2017 head);
+ * - `tr -cd SET` with SET naming no newline, `tr -d '\n'`, `tr '\n' X` (POSIX.1-2017 tr);
+ * - `jq` whose single-output filter (no iteration, no comma) ends in `split("\n")[0]` (jq manual, `split`);
+ * - word splitting (`split` on a path edge), unless the file assigns IFS: the default IFS splits at newlines (GNU Bash
+ *   manual §3.5.7);
+ * - a fail-closed `=~` check against an anchored allowlist (see `validated`). */
+export const oneLine = `(${[
+    streamOf("read", "stdin", String.raw`"-[a-zA-Z]*[dN]`, true),
+    streamOf("head", "stdout", String.raw`"args":\["(-n1|-1|--lines=1|-n","1)"`),
+    streamOf("tr", "stdout", String.raw`"args":\["-(cd|dc|c","-d|d","-c)","` + NO_NEWLINE_SET + String.raw`"\]`),
+    streamOf("tr", "stdout", String.raw`"args":\["-d","(\x5c\x5cn|\x5c\x5cr\x5c\x5cn|\[:space:\]|\[:cntrl:\])"\]`),
+    streamOf("tr", "stdout", String.raw`"args":\["\x5c\x5cn","[^"\x5c]+"\]`),
+    streamOf(
+        "jq",
+        "stdout",
+        String.raw`"args":\[("-[a-zA-Z]+",|"--raw-output",)*"[^",\[\]]*(\[[0-9]+\][^",\[\]]*)*\|\s*split\(\x5c"\x5c\x5cn\x5c"\)\[0\]"\]`
+    ),
+    `(${pathEdge(prop("r", "split", true))} AND NOT EXISTS { MATCH (:Node)-[:WRITES]->(ifs:Node {type: 'ShellVariable', name: 'IFS'}) WHERE ifs.file = s.file })`,
+    validated(false),
+].join(" OR ")})`;
+
+// The source cannot contain a newline (sources.esq SINGLE_LINE), or the path holds a one-line transform.
+const newlineFree = `MATCH (src:Node {id: $source}), (s:Node {id: $sink})
+WITH src, s, ${sourceKey} AS k
+WHERE k IN ${strs(SINGLE_LINE)} OR ${oneLine}`;
+
+/** X-MID-LINE (decision Q19, `injection/workflow-command` only): the value cannot contain a newline (a SINGLE_LINE
+ * source, or a one-line transform on the path) and `echo` prints it after other text on the same line: an earlier
+ * argument word (not an option), or literal text at the start of its own word. The runner reads a workflow command only
+ * at the start of a line (GitHub Docs, workflow commands), so such a value cannot start one. Not when `echo` has `-e`
+ * (escapes such as `\n` in the value become newlines). */
+export const xMidLine = `${newlineFree}
+MATCH ${node("c", "ShellCommand")}-[:DECLARES]->(s)
 WHERE c.name = 'echo'
 WITH c
 MATCH (c)-[:DERIVED_FROM]->(ce:Node)-[a:SON]->${node("w", "Word")}
@@ -99,6 +172,57 @@ WHERE NOT EXISTS { MATCH (ce)-[b:SON]->${node("o", "Word")} WHERE b.key = 'args'
                 AND ((first.type IN ['Lit', 'SglQuoted'] AND NOT first.id IN $path)
                   OR (first.type = 'DblQuoted' AND EXISTS { MATCH (first)-[q0:SON]->(inner:Node) WHERE q0.idx = 0 AND inner.type = 'Lit' AND NOT inner.id IN $path })) })
 RETURN c.id AS id`;
+
+/** X-MID-LINE for `printf` (decision Q19): a newline-free value is the only argument after a literal format whose
+ * first directive is `%s`, preceded on its line by text other than blanks (`printf 'subject: %s\n' "$S"`). `%b` (which
+ * expands escapes in the value) and a format the value fills more than once are not accepted. */
+export const xMidLinePrintf = `${newlineFree}
+MATCH ${node("c", "ShellCommand")}-[:DECLARES]->(s)
+WHERE c.name = 'printf' AND ${prop("c", "argc", 2)} AND regexp_matches(c.props, ${str(String.raw`"args":\["[^"%\x5c]*[^"%\x5c\s][^"%\x5c]*%s`)})
+WITH c
+MATCH (c)-[:DERIVED_FROM]->(:Node)-[a:SON]->${node("w", "Word")}
+WHERE a.key = 'args' AND a.idx = 2 AND w.id IN $path
+RETURN c.id AS id`;
+
+/** For `injection/env-file`: a one-line transform on the path (`oneLine`; single-line sources such as titles are not
+ * relied on here, ref names have B-REFNAME) and every record the write makes is a line-format GITHUB_ENV record of a
+ * static, non-dangerous name (as B-REFNAME), so the value stays inside that variable. Not for GITHUB_PATH (the value
+ * itself is the entry). */
+export const xOneLineRecord = `MATCH (s:Node {id: $sink}) WHERE ${oneLine}
+WITH s ${records}
+WHERE ${prop("v", "format", "line")} AND ${safeEnvName} AND ${noUnsafeRecord("line")}
+RETURN DISTINCT f.id AS id`;
+
+// An anchored grep allowlist of environment names: `^`, then at most one group (alternatives, one level of nested
+// groups), then text without alternation; only name characters, classes of them and quantifiers; `=` only where an
+// alternative or the pattern ends. No `.`, backslash or negated class: a match covers a variable's name and its `=` at
+// most, never the value, and no alternative is unanchored.
+const ANCHORED_GROUPS = String.raw`^\^(\(([^()]|\([^()]*\))*\))?[^()|]*$`;
+const NAME_CHARS = String.raw`^[A-Za-z0-9_|()+*?^$=\[\]:-]*$`;
+/** Secret-carrying variables the runner sets in a step's environment, which no `env:` declares. */
+const RUNNER_SECRETS = ["ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"];
+/** For the secret rules (K-ENVDUMP sources): the dump passes `grep [-E] '^…'` with an anchored allowlist of variable
+ * names that none of the step's secret-carrying names matches (`NAME=` at the start of a line; `env` prints NAME=value
+ * lines, coreutils env(1)), so no line with a secret's value is kept. */
+export const xEnvAllowlist = `MATCH (src:Node {id: $source})<-[:DECLARES]-${node("dc", "ShellCommand")}
+WHERE ${programIn("dc", ENVDUMP)}
+MATCH ${node("gc", "ShellCommand")}-[:DECLARES]->(go:Node {type: 'StandardStream', name: 'stdout'})
+WHERE go.id IN $path AND gc.name IN ['grep', 'egrep'] AND regexp_matches(gc.props, ${str(String.raw`"args":\[("-E",|"-e",|"--extended-regexp",)*"\^[^"]*"\]`)})
+WITH dc, concat('^', split_part(split_part(split_part(gc.props, '"args":[', 2), '"^', 2), '"]', 1)) AS pat
+WHERE regexp_matches(pat, ${str(ANCHORED_GROUPS)}) AND regexp_matches(pat, ${str(NAME_CHARS)}) AND NOT regexp_matches(pat, '=[^|)]') AND NOT pat CONTAINS '[^'
+MATCH ${node("sc", "Script")} WHERE ${inside("dc", "sc")}
+WITH sc, pat
+WHERE NOT EXISTS { MATCH (sc)-[:DECLARES]->(en:Node {type: 'EnvironmentEntry'})<-[:FLOWS_TO]-(:Node {type: 'EnvVar'})<-[:FLOWS_TO]-(:Node {type: 'Expression'})-[:READS]->(k:Node)
+                   WHERE (k.type IN ['Secret', 'Input', 'ImplicitInput'] OR (k.type = 'ContextProperty' AND k.name = 'github.token')) AND regexp_matches(concat(en.name, '='), pat) }
+  AND NOT ANY(n IN ${strs(RUNNER_SECRETS)} WHERE regexp_matches(concat(n, '='), pat))
+RETURN DISTINCT sc.id AS id`;
+
+/** For sinks where data becomes shell code (sourced or evaluated text): the value passed `printf` with a literal format
+ * whose every directive is `%q` (or a numeric `%d`/`%i`): bash quotes it so that it reads back as the same word
+ * (GNU Bash manual, `printf`: %q), so it cannot add commands. */
+export const xShellQuoted = `MATCH ${node("pc", "ShellCommand")}-[:DECLARES]->(po:Node {type: 'StandardStream', name: 'stdout'})
+WHERE pc.name = 'printf' AND po.id IN $path AND regexp_matches(pc.props, ${str(String.raw`"args":\["([^"%\x5c]|\x5c\x5c[a-z]|%%|%[qdi])*%q([^"%\x5c]|\x5c\x5c[a-z]|%%|%[qdi])*",`)})
+RETURN pc.id AS id`;
 
 /** For K-JS-CODE sinks (sinks.esq `javascriptCode`): drop a finding whose value does not fill a code argument of the call (an options
  * object, the receiver): any argument of a compiling call, the first (the command line) of a child process. */
@@ -122,3 +246,52 @@ WHERE ${inside("s", "j")} AND (${onlyUnprivileged("j")} OR (NOT (${unknownDefaul
   AND NOT EXISTS { ${effectivePermission("j", "pp").replace(" WHERE ", " WHERE (")}) AND ${grantsWrite("pp")} }
   AND NOT EXISTS { MATCH ${node("e", "Expression")}-[:READS]->(sec:Node) WHERE ${inside("e", "j")} AND ((sec.type = 'Secret' AND sec.name <> 'GITHUB_TOKEN') OR (sec.type = 'Input' AND ${prop("sec", "kind", "secret")})) }))
 RETURN j.id AS id`;
+
+/** For `authorization/mutable-ref-after-approval`: drop a finding whose job (or a job it needs) has no approval but a
+ * command word: an `if:` on a comment or issue body (or on `issue.pull_request`) restricts what the text says, not who
+ * wrote it, so there is no approval to outlast (the execution itself is `untrusted-checkout/comment-triggered`'s). An
+ * approval is an environment, a `labeled` type filter, an `if:` on a label or review state, a commenter association
+ * check on every true branch of the sink's step or job condition, or a script that can fail the run before the sink:
+ * an `exit` (other than `exit 0`) earlier in the job or in a job it needs, which may be a permission check the graph
+ * does not model (kept, so a scripted approval is never mistaken for a bare command word). */
+export const xCommandWordOnly = `${associationCheck(COMMENTER_ASSOCIATION)}
+WITH count(*) AS approved
+MATCH (s:Node {id: $sink}), ${node("j", "Job")} WHERE approved = 0 AND ${inside("s", "j")}
+WITH s, j WHERE NOT (${approvalGates("j")
+    .slice(0, 2)
+    .map((g) => `EXISTS { ${g.match} }`)
+    .join(" OR ")}
+  OR EXISTS { MATCH (j)-[:DEPENDS_ON*0..8]->${node("gj", "Job")}-[:HAS_CONDITION]->${node("g", "Condition")}
+              WHERE EXISTS { MATCH ${node("ge", "Expression")}-[:READS]->${node("gp", "ContextProperty")} WHERE ${inside("ge", "g")}
+                             AND (gp.name IN ['github.event.label.name', 'github.event.review.state'] OR gp.name STARTS WITH 'github.event.pull_request.labels') } }
+  OR EXISTS { MATCH (j)-[:DEPENDS_ON*0..8]->${node("xj", "Job")}, (ec:Node {type: 'ShellCommand', name: 'exit'})
+              WHERE ${inside("ec", "xj")} AND (xj.id <> j.id OR ec.startOffset < s.startOffset) AND NOT ec.props CONTAINS '"args":["0"]' })
+RETURN j.id AS id`;
+
+/** For `injection/argument`: the value passed a fail-closed `=~` check against an anchored allowlist whose first
+ * character cannot be `-`: it is one word (no blank) that cannot start an option. */
+export const xValidatedArgument = `MATCH (s:Node {id: $sink}) WHERE ${validated(true)} RETURN s.id AS id`;
+
+// ---- Workflow commands with an effect (`injection/workflow-command`) ------------------------------------------------
+
+const UNSECURE = "ACTIONS_ALLOW_UNSECURE_COMMANDS";
+/** Cypher condition: a forged workflow command printed by step `st` can change what the run does: the step has an `id`
+ * whose outputs a later expression reads (`::set-output::` still sets them), or `ACTIONS_ALLOW_UNSECURE_COMMANDS` is set
+ * for it (an `env:` of its workflow, job or step, or a GITHUB_ENV record of that name written in its job, also by a
+ * local action), which enables `::set-env::` and `::add-path::` (GitHub Docs, workflow commands; GitHub changelog
+ * 2020-10-01, deprecating set-env and add-path). */
+const commandEffect = (st: string) =>
+    `(EXISTS { MATCH (${st})-[:DECLARES]->(o:Node {type: 'CallOutput'}) WHERE EXISTS { MATCH (o)-[:FLOWS_TO]->(:Node) } }
+  OR EXISTS { MATCH (eo:Node)-[:DECLARES]->(ev:Node {type: 'EnvVar', name: ${str(UNSECURE)}}) WHERE eo.type IN ['Workflow', 'Job', 'Step'] AND ${inside(st, "eo")} }
+  OR EXISTS { MATCH (ej:Node {type: 'Job'}), (er:Node {type: 'RunnerResource', name: ${str(UNSECURE)}}) WHERE ${inside(st, "ej")} AND ${prop("er", "kind", "env")} AND er.props CONTAINS concat('"scope":"', ej.id, '"') })`;
+
+/** For `injection/workflow-command`: drop a finding printed by a workflow step (its run script, or a program it runs
+ * when the sink is in another file) where no forged command has an effect (`commandEffect`): what remains is a forged
+ * annotation, mask or log group. A step of a local action is kept (its callers decide). */
+export const xNoCommandEffect = [
+    `MATCH (s:Node {id: $sink}), ${node("st", "Step")} WHERE ${inside("s", "st")} AND EXISTS { MATCH (wf:Node {type: 'Workflow'}) WHERE wf.file = st.file } AND NOT ${commandEffect("st")} RETURN st.id AS id`,
+    `MATCH (s:Node {id: $sink}) WHERE NOT EXISTS { MATCH ${node("x", "Step")} WHERE ${inside("s", "x")} }
+  AND EXISTS { MATCH ${node("st", "Step")} WHERE ${onPath(inside("p", "st"))} AND EXISTS { MATCH (wf:Node {type: 'Workflow'}) WHERE wf.file = st.file } }
+  AND NOT EXISTS { MATCH ${node("st", "Step")} WHERE ${onPath(inside("p", "st"))} AND (${commandEffect("st")} OR NOT EXISTS { MATCH (wf:Node {type: 'Workflow'}) WHERE wf.file = st.file }) }
+RETURN s.id AS id`,
+];

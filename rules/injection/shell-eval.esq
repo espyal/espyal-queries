@@ -3,7 +3,7 @@ import { untrustedInputs } from "../../lib/sources.esq";
 import { INJECTION_UNKNOWNS, shellEval } from "../../lib/sinks.esq";
 import { textBarriers } from "../../lib/barriers.esq";
 import { guards } from "../../lib/interceptors.esq";
-import { xEventGate, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+import { xEventGate, xUnprivilegedOnly, xBenignMember, xShellQuoted } from "../../lib/exclusions.esq";
 import { apiResponses, xApiUnprivilegedOnly } from "../../lib/javascript.esq";
 
 export default {
@@ -28,7 +28,7 @@ export default {
     sinks: shellEval,
     barriers: textBarriers,
     interceptors: guards,
-    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xBenignMember],
+    exclusions: [xEventGate, xUnprivilegedOnly, xApiUnprivilegedOnly, xBenignMember, xShellQuoted],
     unknowns: INJECTION_UNKNOWNS.filter((k) => k !== "eval"),
     accept: "possible",
     limitations: [

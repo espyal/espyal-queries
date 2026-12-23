@@ -1,6 +1,7 @@
 import type { EsqFlowRule } from "espyal/query";
 import { eventGate, executedCheckouts, gateGuards, untrustedSelectors } from "../../lib/checkout.esq";
 import { prBaseCut, prLookupResponses } from "../../lib/javascript.esq";
+import { codeOrigin, commenterAssociation } from "../../lib/barriers.esq";
 
 const COMMENT_EVENTS = [
     "issue_comment",
@@ -32,13 +33,14 @@ export default {
     barriers: [prBaseCut],
     sinks: executedCheckouts,
     exclusions: [eventGate(COMMENT_EVENTS)],
-    interceptors: gateGuards,
+    interceptors: [...codeOrigin, commenterAssociation, ...gateGuards],
     accept: "possible",
     limitations: [
         "Execution is recognised by command: repository scripts and local actions, and build or test tools of a catalog (npm/yarn/pnpm, make, pip install of the project, pytest, tox, cargo, go test, gradle, mvn, docker build, …). A tool outside the catalog that loads repository files as code is missed; passive reads (diff, grep, cat) are not executions.",
         "Build tools are not linked to the checked-out files in the graph: a catalog command is counted when it runs in or under the checkout's destination (cd, working-directory) after the checkout in the same job.",
         "git fetch/checkout and gh pr checkout are not modelled as writing the workspace: they are assumed to replace the workspace root, and the confidence follows the flow into their arguments.",
         "Repository settings (fork pull request approval, environment reviewers) are not visible; an approval gate lowers confidence but never suppresses.",
+        "Identity checks suppress the finding only on every true branch of the sink's step or job if: (not a job it needs, not a script step): the head repository equal to github.repository, the pull request author equal to a constant or in a fromJSON list, or its or the commenter's author_association limited to OWNER/MEMBER/COLLABORATOR. github.actor checks, head.repo.fork tests (a deleted head repository passes them) and substring tests stay findings.",
         "actions/checkout's fork guard (v4.4.0) does not apply to issue_comment, and git/gh commands bypass it.",
         "Under pull_request_review(_comment) from a fork the run is unprivileged; the workflow cannot tell fork and same-repository pull requests apart, so these are reported at the same confidence.",
     ],
