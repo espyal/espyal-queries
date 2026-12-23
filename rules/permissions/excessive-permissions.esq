@@ -49,7 +49,7 @@ export default {
 WITH po, p
 MATCH ${node("j", "Job")} WHERE j.props CONTAINS '"kind":"steps"' AND (j.id = po.id OR (po.type = 'Workflow' AND EXISTS { MATCH (po)-[:HAS_JOB]->(j) } AND NOT EXISTS { MATCH (j)-[:HAS_PERMISSION]->(:Node) }))
 WITH p, j WHERE NOT ${used}
-RETURN p.id AS id, collect(DISTINCT j.id) AS evidence`,
+RETURN p.id AS id, list_sort(collect(DISTINCT j.id)) AS evidence`,
     },
     limitations: [
         "Use is inferred from a catalogue: github-script octokit calls by REST group, gh subcommands, git push and publish/push commands; any other action, a local action, a repository script or interpreter program counts as possibly using every scope, so such jobs are never reported.",
