@@ -35,5 +35,7 @@
 - `lib/resources.esq`: untrusted artifact executions make download steps distinct before the job join (O7; plan only,
   same findings).
 
+## 0.1.0 (Phase 8 freeze)
+
 - Repository initialized: MIT license, package manifest declaring Espyal query API 1 and graph schema 7, type-check,
   lint and test tooling.
