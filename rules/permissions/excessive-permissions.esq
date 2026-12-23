@@ -1,0 +1,65 @@
+import type { EsqGraphRule } from "espyal/query";
+import { node, str, strs } from "../../lib/cypher.esq";
+import { inside } from "../../lib/contexts.esq";
+import { NO_WRITE_ACTIONS, SCOPE_USE } from "../../lib/catalogs.esq";
+
+const ALL_REST = SCOPE_USE.flatMap((u) => u.rest);
+const ALL_GH = SCOPE_USE.flatMap((u) => u.gh);
+// Cypher condition over `p` (the Permission) and `j` (a job it applies to): some step of the job may use scope p.name.
+// Any action other than C-NOTOKEN and a github-script whose body Espyal analysed (a local action, a reusable workflow,
+// a third-party action) may use any scope; so may a command that runs a repository script or program, a dynamic command, an unlisted gh
+// subcommand or `gh api`, and an octokit call outside the listed groups (request, graphql, paginate).
+const restUse = (n: string) =>
+    `(${SCOPE_USE.map((u) => `(regexp_matches(${n}.name, ${str(`^octokit\\.(rest\\.)?(${u.rest.join("|")})\\.`)}) AND p.name IN ${strs(u.scopes)})`).join(" OR ")} OR regexp_matches(${n}.name, '^octokit\\\\.(request|graphql)') OR (regexp_matches(${n}.name, '^octokit\\\\.(rest\\\\.)?[a-zA-Z]+\\\\.') AND NOT regexp_matches(${n}.name, ${str(`^octokit\\.(rest\\.)?(${ALL_REST.join("|")})\\.`)})))`;
+const ghUse = (c: string) =>
+    `(${SCOPE_USE.filter((u) => u.gh.length)
+        .map(
+            (u) =>
+                `(regexp_matches(${c}.props, ${str(`"args":\\["(${u.gh.join("|")})"`)}) AND p.name IN ${strs(u.scopes)})`
+        )
+        .join(
+            " OR "
+        )} OR NOT regexp_matches(${c}.props, ${str(`"args":\\["(${[...ALL_GH, "auth", "config", "gist", "help", "version"].join("|")})"`)}))`;
+const used = `(EXISTS { MATCH (j)-[:HAS_STEP]->(st:Node)-[:CALLS_ACTION]->(x:Node) WHERE NOT (x.type = 'ExternalReference' AND (split_part(lower(x.name), '@', 1) IN ${strs(NO_WRITE_ACTIONS)} OR (lower(x.name) STARTS WITH 'actions/github-script@' AND EXISTS { MATCH (js:Node) WHERE ${inside("js", "st")} AND js.language = 'javascript' } AND NOT EXISTS { MATCH (n:Node)-[:CALLS]->(api:Node) WHERE ${inside("n", "st")} AND api.name IS NOT NULL AND ${restUse("api")} }))) }
+  OR EXISTS { MATCH ${node("c", "ShellCommand")} WHERE ${inside("c", "j")} AND ((c.name = 'gh' AND ${ghUse("c")}) OR (c.name = 'git' AND p.name = 'contents' AND regexp_matches(c.props, '"args":\\\\["push"')) OR (p.name = 'packages' AND regexp_matches(c.props, '"args":\\\\["(publish|push)"')) OR (p.name = 'id-token' AND c.name IN ['curl', 'wget']) OR regexp_matches(c.props, '"kind":"(script|interpreter|source|dynamic)"')) })`;
+
+export default {
+    id: "permissions/excessive-permissions",
+    kind: "graph",
+    name: "Write scope granted to a job that does not use it",
+    message:
+        "This permissions: entry grants a write scope to a job none of whose steps uses it (workflow-level entries apply to every job without its own permissions:)",
+    description:
+        "A workflow or job grants the GITHUB_TOKEN a write scope (contents, issues, pull-requests, actions, packages, id-token, …) that no step of a job it applies to uses: the job calls only actions that need no write token, its github-script API calls and gh commands use other scopes, and it runs no repository script or unknown action that might. Workflow-level permissions are inherited by every job without its own permissions: key, so a write scope one job needs is handed to all of them. Any code that runs in such a job (a compromised dependency, an injection) gets the unneeded write access.",
+    invariant: "A workflow's token has only the scopes its jobs need.",
+    severity: "medium",
+    cwe: ["CWE-250", "CWE-732"],
+    taxonomy: ["T-PERM-01"],
+    context: "Jobs that run steps, with an explicit write scope in their own or their workflow's permissions:.",
+    requires: {
+        nodeTypes: ["Workflow", "Job", "Permission", "Step", "ShellCommand", "ExternalReference"],
+        relationships: ["HAS_JOB", "HAS_PERMISSION", "HAS_STEP", "CALLS_ACTION"],
+    },
+    match: {
+        cypher: `MATCH (po:Node)-[:HAS_PERMISSION]->${node("p", "Permission")} WHERE p.value = 'write'
+WITH po, p
+MATCH ${node("j", "Job")} WHERE j.props CONTAINS '"kind":"steps"' AND (j.id = po.id OR (po.type = 'Workflow' AND EXISTS { MATCH (po)-[:HAS_JOB]->(j) } AND NOT EXISTS { MATCH (j)-[:HAS_PERMISSION]->(:Node) }))
+WITH p, j WHERE NOT ${used}
+RETURN p.id AS id, collect(DISTINCT j.id) AS evidence`,
+    },
+    limitations: [
+        "Use is inferred from a catalogue: github-script octokit calls by REST group, gh subcommands, git push and publish/push commands; any other action, a local action, a repository script or interpreter program counts as possibly using every scope, so such jobs are never reported.",
+        "Scopes a token uses through files (a checkout's persisted credentials used by a later git command) are seen only through the commands above.",
+        "write-all is reported by permissions/write-all; the repository default (no permissions:) by permissions/undeclared-permissions.",
+    ],
+    remediation:
+        "Declare permissions: {} or contents: read at the workflow level and grant each write scope only on the job whose steps use it.",
+    references: [
+        "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions",
+        "https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps",
+        "https://docs.zizmor.sh/audits/#excessive-permissions",
+        "https://github.com/ossf/scorecard/blob/main/docs/checks.md#token-permissions",
+    ],
+    tags: ["permissions", "least-privilege"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;

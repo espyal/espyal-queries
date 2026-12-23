@@ -1,0 +1,17 @@
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_KEY }}
+      - run: gh pr create --fill
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}

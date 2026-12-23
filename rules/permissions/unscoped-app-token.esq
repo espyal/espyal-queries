@@ -1,0 +1,38 @@
+import type { EsqGraphRule } from "espyal/query";
+import { usesValue } from "../../lib/contexts.esq";
+
+export default {
+    id: "permissions/unscoped-app-token",
+    kind: "graph",
+    name: "GitHub App token minted with every permission of the installation",
+    message:
+        "actions/create-github-app-token is called without any permission-<name> input, so the token gets every permission the app's installation has",
+    description:
+        "actions/create-github-app-token mints an installation access token. Without permission-<name> inputs the token inherits all of the installation's permissions (the action's README), which are set in the app's installation, outside the repository, and usually span far more than the step needs (often several repositories with owner:). Every step and action that receives the token gets them all.",
+    invariant: "A workflow's token has only the scopes its jobs need.",
+    severity: "medium",
+    cwe: ["CWE-250", "CWE-732"],
+    taxonomy: ["T-SEC-02", "T-PERM-01"],
+    context: "Steps that call actions/create-github-app-token (any ref), in any workflow or composite action.",
+    requires: {
+        nodeTypes: ["Step", "Argument", "ExternalReference", "Scalar"],
+        relationships: ["CALLS_ACTION", "DECLARES"],
+    },
+    match: {
+        cypher: `MATCH (st:Node {type: 'Step'})-[:CALLS_ACTION]->(x:Node {type: 'ExternalReference'}) WHERE split_part(lower(x.name), '@', 1) = 'actions/create-github-app-token'
+AND NOT EXISTS { MATCH (st)-[:DECLARES]->(a:Node {type: 'Argument'}) WHERE lower(a.name) STARTS WITH 'permission-' }
+WITH st ${usesValue("st", "u")} RETURN u.id AS id`,
+    },
+    limitations: [
+        "The installation's permissions are not visible: a token of an app installed with only the needed permissions is reported too.",
+        "Other token actions (third-party app-token actions with their own inputs) are not checked.",
+    ],
+    remediation:
+        "Add a permission-<name> input for each permission the steps need (permission-contents: write, permission-pull-requests: write), and repositories: to limit the token to the repositories it acts on.",
+    references: [
+        "https://github.com/actions/create-github-app-token#permission-permission-name",
+        "https://docs.zizmor.sh/audits/#github-app",
+    ],
+    tags: ["permissions", "least-privilege", "github-app"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;
