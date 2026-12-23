@@ -1,0 +1,18 @@
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+      - run: npm publish ./pkg

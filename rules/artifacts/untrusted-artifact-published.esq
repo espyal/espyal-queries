@@ -1,0 +1,66 @@
+import type { EsqGraphRule } from "espyal/query";
+import { PRIVILEGED, UNTRUSTED_EXECUTION_NO_ARTIFACT, usesValue } from "../../lib/contexts.esq";
+import { strs } from "../../lib/cypher.esq";
+import { UNTRUSTED_DOWNLOAD } from "../../lib/resources.esq";
+import { PUBLISH, PUBLISH_ACTIONS, programIn } from "../../lib/catalogs.esq";
+import { sameRepository } from "../../lib/barriers.esq";
+
+// dawidd6/action-download-artifact picks runs of forks only with allow_forks: true from v6 on (GHSA-5xr6-xhww-33m4:
+// before v6 it did by default, DW2); with neither, a search of the named workflow's runs is no fork upload.
+const dawidd6Safe = `(EXISTS { MATCH (ds)-[ca:CALLS_ACTION]->(dx:Node) WHERE lower(dx.name) STARTS WITH 'dawidd6/action-download-artifact@' AND NOT regexp_matches(ca.props, '"version":"v[1-5]\\\\.') }
+  AND NOT EXISTS { MATCH (ds)-[:DECLARES]->(:Node {type: 'Argument', name: 'allow_forks'})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(fv:Node) WHERE lower(fv.value) = 'true' })`;
+// A later step of the downloading job `j` publishes files: a C-PUBLISH action (`u`: its uses: value) or a run: command.
+const published = (anchor: "action" | "command") =>
+    anchor === "action"
+        ? `MATCH (j)-[:HAS_STEP]->(ps:Node {type: 'Step'})-[:CALLS_ACTION]->(px:Node) WHERE ps.file = ds.file AND ps.startOffset > ds.endOffset AND split_part(lower(px.name), '@', 1) IN ${strs(PUBLISH_ACTIONS)}
+WITH DISTINCT ps, ds ${usesValue("ps", "u")} RETURN u.id AS id, [ds.id] AS evidence`
+        : `MATCH (c:Node {type: 'ShellCommand'}) WHERE c.file = j.file AND c.startOffset > ds.endOffset AND c.endOffset <= j.endOffset AND ${programIn("c", PUBLISH)}
+RETURN DISTINCT c.id AS id, [ds.id] AS evidence`;
+
+export default {
+    id: "artifacts/untrusted-artifact-published",
+    kind: "graph",
+    name: "Artifact from an untrusted run published with the job's credentials",
+    message:
+        "This step publishes files after the job downloaded an artifact that an untrusted run can produce: the attacker's files are released under the project's name",
+    description:
+        "A privileged workflow downloads an artifact whose producer an attacker may control (a run of a workflow fork pull requests trigger, a name-only match under workflow_run, dawidd6/action-download-artifact with allow_forks: true or before v6) and a later step of the same job publishes files to a package registry or a release (pypa/gh-action-pypi-publish with trusted publishing, npm publish, twine upload, gh release upload, …). The registry accepts them under the project's identity, so the attacker's package reaches every user.",
+    invariant: "Content an untrusted actor controls is never published under the repository's identity.",
+    severity: "high",
+    cwe: ["CWE-345", "CWE-494"],
+    taxonomy: ["T-ART-01"],
+    context:
+        "Jobs of workflows with a privileged trigger that download an artifact of another run (or of a same-run job that runs untrusted code) and then publish.",
+    after: UNTRUSTED_EXECUTION_NO_ARTIFACT,
+    requires: {
+        nodeTypes: ["Step", "ResourceVersion", "ShellCommand", "Job", "Workflow"],
+        relationships: ["WRITES", "FLOWS_TO", "HAS_STEP", "CALLS_ACTION", "HAS_TRIGGER"],
+    },
+    match: {
+        cypher: (["action", "command"] as const).map(
+            (
+                k
+            ) => `${UNTRUSTED_DOWNLOAD} AND EXISTS { MATCH (cw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(ct:Node) WHERE cw.file = ds.file AND ct.name IN ${strs(PRIVILEGED)} }
+WITH DISTINCT ds WHERE NOT ${dawidd6Safe}
+MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(ds)
+WITH DISTINCT ds, j
+${published(k)}`
+        ),
+    },
+    // The job runs only for a triggering run of this repository: the artifact's producer is an account with write
+    // access (decision Q26 applies the same code-origin check to checkouts).
+    interceptors: [sameRepository],
+    limitations: [
+        "Whether the published files are the downloaded ones is not checked: any publish step after the download in the same job is reported.",
+        "Publishing from a later job (the files passed on by another artifact or cache) is not followed.",
+        "Producer trust as in artifacts/untrusted-artifact-download; a same-repository check on the job or step if: suppresses the finding.",
+    ],
+    remediation:
+        "Publish only what the publishing workflow builds itself from a trusted ref, or restrict the download to runs of this repository's default branch (workflow_run.event == 'push' and head_repository equal to github.repository) and verify the files before publishing.",
+    references: [
+        "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+        "https://docs.pypi.org/trusted-publishers/security-model/",
+    ],
+    tags: ["artifacts", "workflow_run", "supply-chain"],
+    ruleset: ["default", "strict"],
+} satisfies EsqGraphRule;
