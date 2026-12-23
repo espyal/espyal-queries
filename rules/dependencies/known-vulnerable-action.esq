@@ -6,7 +6,9 @@ import { keyValue } from "../../lib/policy.esq";
 // The ref as a version: `v?MAJOR[.MINOR[.PATCH]]`. A partial tag (a moving major or minor tag) spans every version it
 // can point to: [M.m.0, M.m.999999]; a branch, a SHA or a pre-release tag does not parse and is never matched.
 const VERSION = "@v?([0-9]+)(\\.([0-9]+))?(\\.([0-9]+))?$";
-const part = (n: number) => `regexp_extract(v.value, ${str(VERSION)}, ${n})`;
+// The release an action summary verified a SHA pin as (CALLS_ACTION props of a revision match).
+const RESOLVED = '"version":"v?([0-9]+)(\\.([0-9]+))?(\\.([0-9]+))?"';
+const part = (src: string, re: string, n: number) => `regexp_extract(${src}, ${str(re)}, ${n})`;
 const num = (x: string, empty: number) => `CASE WHEN ${x} = '' THEN ${empty} ELSE CAST(concat('0', ${x}) AS INT64) END`;
 const advisories = `[${ADVISORY_RANGES.map((a) => `{a: ${lit(a.action)}, lo: ${a.lo}, hi: ${a.hi}, g: ${str(a.ghsa)}}`).join(", ")}]`;
 
@@ -15,7 +17,7 @@ export default {
     kind: "graph",
     name: "Action version with a published security advisory",
     message: "This uses: reference resolves to an action version that a GitHub security advisory lists as vulnerable",
-    description: `The referenced action and version fall in an affected range of the GitHub Advisory Database (ecosystem actions), from a snapshot bundled with the pack (${ADVISORY_SNAPSHOT.date}, advisory-database commit ${ADVISORY_SNAPSHOT.commit}). A full version tag inside the range is definite; a major or minor tag whose versions span affected and fixed releases is possible.`,
+    description: `The referenced action and version fall in an affected range of the GitHub Advisory Database (ecosystem actions), from a snapshot bundled with the pack (${ADVISORY_SNAPSHOT.date}, advisory-database commit ${ADVISORY_SNAPSHOT.commit}). A full version tag inside the range, or a commit SHA that an action summary verifies as a release inside it, is definite; a major or minor tag whose versions span affected and fixed releases is possible.`,
     invariant: "A workflow does not run component versions with known vulnerabilities.",
     severity: "high",
     cwe: ["CWE-1395"],
@@ -27,19 +29,26 @@ export default {
         relationships: ["CALLS_ACTION", "CALLS_WORKFLOW", "DERIVED_FROM", "SON", "HAS_VALUE"],
     },
     match: {
-        cypher: `UNWIND ${advisories} AS adv
-MATCH (s:Node)-[:CALLS_ACTION|CALLS_WORKFLOW]->(:Node {type: 'ExternalReference'}), ${keyValue("s", "uses", "v")}
-WITH adv, v, lower(v.value) AS u, ${part(1)} AS ma, ${part(3)} AS mi, ${part(5)} AS pa
+        // The uses: text, and (a second query) the release a summary resolved a SHA pin to.
+        cypher: [
+            ["v.value", VERSION, ""],
+            ["ca.props", RESOLVED, `AND ca.props CONTAINS '"match":"revision"'`],
+        ].map(
+            ([src, re, where]) => `UNWIND ${advisories} AS adv
+MATCH (s:Node)-[ca:CALLS_ACTION|CALLS_WORKFLOW]->(:Node {type: 'ExternalReference'}), ${keyValue("s", "uses", "v")}
+WHERE true ${where}
+WITH adv, v, lower(v.value) AS u, ${part(src, re, 1)} AS ma, ${part(src, re, 3)} AS mi, ${part(src, re, 5)} AS pa
 WHERE ma <> '' AND (u STARTS WITH concat(adv.a, '@') OR u STARTS WITH concat(adv.a, '/'))
 WITH adv, v, CAST(ma AS INT64) * 1000000000000 AS base, mi, pa
 WITH adv, v, base + ${num("mi", 0)} * 1000000 + ${num("pa", 0)} AS smin, base + ${num("mi", 999999)} * 1000000 + ${num("pa", 999999)} AS smax
 WHERE smin <= adv.hi AND smax >= adv.lo
 WITH v, collect(DISTINCT adv.g) AS gs, min(CASE WHEN smin >= adv.lo AND smax <= adv.hi THEN 0 ELSE 1 END) AS c
-RETURN v.id AS id, list_to_string(', ', gs) AS kind, CASE WHEN c = 0 THEN 'definite' ELSE 'possible' END AS certainty`,
+RETURN v.id AS id, list_to_string(', ', gs) AS kind, CASE WHEN c = 0 THEN 'definite' ELSE 'possible' END AS certainty`
+        ),
     },
     limitations: [
         `The advisory snapshot is dated ${ADVISORY_SNAPSHOT.date}; later advisories are not known.`,
-        "Commit SHA pins are never matched: the advisories list version ranges, not commits.",
+        "A commit SHA pin is matched only when an action summary of Espyal verifies the commit (the engine resolves it to that release); other SHA pins are not, since the advisories list version ranges, not commits.",
         "A major or minor tag is reported as possible when it can point to affected and fixed versions; which commit it points to today is not looked up.",
     ],
     remediation: "Upgrade to the first patched version named in the advisory, pinned by full commit SHA.",

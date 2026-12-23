@@ -1,0 +1,11 @@
+on: workflow_run
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dawidd6/action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11
+        with:
+          name: report
+      - uses: dawidd6/action-download-artifact@0123456789abcdef0123456789abcdef01234567
+        with:
+          name: report
