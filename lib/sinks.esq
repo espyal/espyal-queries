@@ -44,11 +44,12 @@ export const shellEval: EsqSelector = {
     ],
 };
 
-/** K-SOURCED-FILE: a file version that a later command `source`s (`READS` the version), or runs as a script or with
- * an interpreter (its path, `./` stripped, names the version's file resource in the same job). Anchor: the command. */
+/** K-SOURCED-FILE: a file version that a later command `source`s or runs as a script or with an interpreter: it
+ * `READS` the version (a path the shell layer could not bind to a parsed file, `$RUNNER_TEMP/x.sh` included), or its
+ * path, `./` stripped, names the version's file resource in the same job. Anchor: the command. */
 export const sourcedFile: EsqSelector = {
     cypher: [
-        `MATCH ${node("c", "ShellCommand")}-[:READS]->${node("v", "ResourceVersion")} WHERE ${prop("c", "kind", "source")} RETURN v.id AS id, c.id AS anchor, c.name AS kind`,
+        `MATCH ${node("c", "ShellCommand")}-[:READS]->${node("v", "ResourceVersion")} WHERE regexp_matches(c.props, '"kind":"(source|script|interpreter)"') RETURN v.id AS id, c.id AS anchor, c.name AS kind`,
         `MATCH ${node("c", "ShellCommand")}, ${node("j", "Job")}, ${node("res", "RunnerResource")}-[:DECLARES]->${node("v", "ResourceVersion")}
 WHERE (${prop("c", "kind", "script")} OR ${prop("c", "kind", "interpreter")})
   AND j.file = c.file AND j.startOffset <= c.startOffset AND j.endOffset >= c.endOffset

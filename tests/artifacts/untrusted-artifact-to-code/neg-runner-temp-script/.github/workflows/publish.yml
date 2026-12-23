@@ -1,0 +1,17 @@
+on:
+  workflow_run:
+    workflows: [site]
+    types: [completed]
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bundle
+      - run: bash scripts/publish.sh "$RUNNER_TEMP/bundle/site"
+        env:
+          TOKEN: ${{ secrets.PUBLISH_TOKEN }}

@@ -45,10 +45,11 @@ export const untrustedArtifactFiles: EsqSelector = {
  * linked to, so the destination is matched instead (shortcut: upgrade when executed paths READ downloaded versions).
  * Download steps are made distinct before the job is joined: n same-name uploads and downloads make n² links, and
  * without that barrier LadybugDB's plan for the job join filled the buffer pool from n = 100, even when no link
- * qualified (O7). */
+ * qualified (O7). A command that READS the download's own version is left to K-SOURCED-FILE (sinks.esq), which reports
+ * it already. */
 export const untrustedArtifactExecs: EsqSelector = {
     cypher: destClauses("ds", "ds, j").map(
         (d) =>
-            `${UNTRUSTED_DOWNLOAD} WITH DISTINCT ds MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(ds) WITH DISTINCT ds, j ${d} ${execRows("ds", "j", "dest", "ds, j, dest")} RETURN DISTINCT x.id AS id, 'runs downloaded files' AS kind`
+            `${UNTRUSTED_DOWNLOAD} WITH DISTINCT ds MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(ds) WITH DISTINCT ds, j ${d} ${execRows("ds", "j", "dest", "ds, j, dest")} WITH DISTINCT x, ds WHERE NOT EXISTS { MATCH (x)-[:READS]->(:Node {type: 'ResourceVersion'})<-[:WRITES]-(ds) } RETURN DISTINCT x.id AS id, 'runs downloaded files' AS kind`
     ),
 };
