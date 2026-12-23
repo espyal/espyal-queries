@@ -1,0 +1,9 @@
+on: issue_comment
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          COMMENT: ${{ github.event.comment.body }}
+        run: echo "FILTER=${COMMENT#/bench }" >> "$GITHUB_ENV"
+      - run: python bench/run.py --filter "$FILTER"
