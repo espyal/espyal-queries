@@ -4,6 +4,12 @@
     "description": "Security queries (.esq) for the Espyal CI/CD static analysis engine",
     "type": "module",
     "license": "MIT",
+    "homepage": "https://espyal.com/security-rules",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/espyal/espyal-queries.git"
+    },
+    "bugs": "https://github.com/espyal/espyal-queries/issues",
     "author": "Shriyans Sudhi",
     "espyal": {
         "queryApi": 1,

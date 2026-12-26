@@ -85,6 +85,16 @@ root `.github/workflows/`.
   is not a sanitizer unless its effect in that sink context is established.
 - `npm test`, `npm run typecheck` and `npm run lint` must pass. Record user-visible changes in `CHANGELOG.md`.
 
+## Release
+
+1. In one commit on `main`, set the version (`npm version <version> --no-git-tag-version`) and rename "Unreleased" in
+   `CHANGELOG.md` to that version.
+2. Tag the commit and push the tag: `git tag v<version> && git push origin v<version>`.
+
+`.github/workflows/release.yml` tests and packs the tag, publishes it to npm through
+[trusted publishing](https://docs.npmjs.com/trusted-publishers/) (no token is stored), and creates the GitHub release with
+the package, its checksum and that version's changelog.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

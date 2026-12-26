@@ -7,7 +7,7 @@ export default {
     name: "GitHub-owned action referenced by a mutable ref",
     message: "This GitHub-owned action (actions/*, github/*) is not pinned to a full commit SHA",
     description:
-        "The strict-set half of dependencies/unpinned-action and dependencies/unpinned-transitive-action (decision Q7): a workflow, or a local action or called workflow it reaches, references an action of a GitHub-owned organisation (actions, github) by a tag or branch. GitHub's hardening guide asks for full-SHA pins of all actions; the default set trusts the creator of these.",
+        "The strict-set half of dependencies/unpinned-action and dependencies/unpinned-transitive-action: a workflow, or a local action or called workflow it reaches, references an action of a GitHub-owned organisation (actions, github) by a tag or branch. GitHub's hardening guide asks for full-SHA pins of all actions; the default set trusts the creator of these.",
     invariant: "Every component a workflow runs is identified immutably.",
     severity: "medium",
     cwe: ["CWE-829", "CWE-494"],

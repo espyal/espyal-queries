@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-## 0.4.0 (Phase 9 track T2a, recall: shell, runner and cross-file evidence; rule semantics changed, decision Q32)
+- Rule descriptions no longer cite internal decision numbers. No rule reports anything different.
+- Package metadata links to the repository, the rule catalog and the issue tracker. There is a security policy.
+
+## 0.4.0
 
 Needs espyal 0.2.0 or later (same graph schema 7 and query API 1, so an older engine loads the pack without error but misses
 these facts): unresolved script paths READ their file, `$(<file)` and variable-held
@@ -39,9 +42,9 @@ its credential file.
 - The untrusted-checkout event gate judges a sink in a composite action or repository script by the workflows that
   call it directly.
 - C-WSEXEC: `cargo bench`, `check`, `clippy`, `doc`.
-- `npm test -- <id>` reports what ran and fails on an unknown id (O1).
+- `npm test -- <id>` reports what ran and fails on an unknown id.
 
-## 0.3.0 (Phase 9 checkpoint 4: track T1, precision; rule semantics changed, decision Q32)
+## 0.3.0
 
 - Untrusted checkout and mutable ref: code-origin checks on every true branch of the sink's step or job `if:` are
   barriers (head repository equal to `github.repository`, pull request author equal to a constant or in a `fromJSON`
@@ -60,7 +63,7 @@ its credential file.
 - `unneeded-privileged-trigger`: saving a dependency cache uses the trigger's privilege.
 - Untrusted checkout: a script copied outside the workspace before the checkout is not the checked-out code.
 
-## 0.2.0 (Phase 9 checkpoint 3)
+## 0.2.0
 
 - `lib/javascript.esq` (new): GitHub API responses (octokit REST/route/GraphQL, `fetch` of REST URLs) as untrusted
   sources, with numeric, SHA, enum, timestamp and login members cut (B-API-FIELD) and an X-UU-ONLY gate; numeric
@@ -71,10 +74,10 @@ its credential file.
 - `lib/checkout.esq` eventGate binds the source name before its subqueries, so a source without a name (a JavaScript
   call) is no longer always excluded.
 - `permissions/write-in-untrusted-job` sorts its evidence ids, so the evidence order is deterministic.
-- `lib/resources.esq`: untrusted artifact executions make download steps distinct before the job join (O7; plan only,
+- `lib/resources.esq`: untrusted artifact executions make download steps distinct before the job join (plan only,
   same findings).
 
-## 0.1.0 (Phase 8 freeze)
+## 0.1.0
 
 - Repository initialized: MIT license, package manifest declaring Espyal query API 1 and graph schema 7, type-check,
   lint and test tooling.

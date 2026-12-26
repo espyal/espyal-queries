@@ -23,7 +23,7 @@ export default {
     cwe: ["CWE-1395"],
     taxonomy: ["T-DEP-04"],
     context:
-        "uses: of any workflow, local action or called workflow. metadata rule set only (decision Q9): the advisory snapshot postdates the evaluation freeze.",
+        "uses: of any workflow, local action or called workflow. metadata rule set only: the advisory snapshot is newer than the published evaluation.",
     requires: {
         nodeTypes: ["Step", "Job", "ExternalReference"],
         relationships: ["CALLS_ACTION", "CALLS_WORKFLOW", "DERIVED_FROM", "SON", "HAS_VALUE"],

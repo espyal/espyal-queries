@@ -13,7 +13,7 @@ export default {
     cwe: ["CWE-829", "CWE-494"],
     taxonomy: ["T-DEP-01"],
     context:
-        "uses: of steps and jobs in workflow files, except reusable workflows that only local jobs call (dependencies/unpinned-transitive-action). GitHub-owned actions (actions/*, github/*) only in the strict set (dependencies/unpinned-first-party-action), decision Q7.",
+        "uses: of steps and jobs in workflow files, except reusable workflows that only local jobs call (dependencies/unpinned-transitive-action). GitHub-owned actions (actions/*, github/*) only in the strict set (dependencies/unpinned-first-party-action).",
     requires: {
         nodeTypes: ["Step", "Job", "ExternalReference", "Workflow"],
         relationships: ["CALLS_ACTION", "CALLS_WORKFLOW", "DERIVED_FROM", "SON", "HAS_VALUE"],
