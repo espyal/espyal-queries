@@ -2,7 +2,7 @@ name: CI
 
 on:
     push:
-        branches: [main]
+        branches: [main, dev]
     pull_request:
 
 permissions:
@@ -23,6 +23,7 @@ jobs:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
+                  fetch-depth: 0
                   path: espyal-queries
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -35,6 +36,13 @@ jobs:
                   node-version: "24"
             - run: npm ci # also builds
               working-directory: espyal
+            - name: version.txt is package.json's version, and is higher than main's when the pack changed
+              run: |
+                  v=$(cat version.txt)
+                  test "$v" = "$(node -p 'require("./package.json").version')"
+                  old=$(git show origin/main:version.txt 2>/dev/null || echo 0.0.0)
+                  git diff --quiet origin/main HEAD -- lib rules package.json version.txt && exit 0
+                  test "$v" != "$old" && test "$(printf '%s\n' "$old" "$v" | sort -V | tail -1)" = "$v"
             - run: npm ci
             - run: npm run lint
             - run: npm run typecheck

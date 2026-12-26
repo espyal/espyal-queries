@@ -9,20 +9,28 @@ Full documentation: [query authoring](https://espyal.com/queries/authoring),
 
 ## Install and run
 
-The pack is used from a path; Espyal never downloads or discovers queries on its own, and refuses a pack located inside
-the repository it scans.
+Espyal 0.3.0 and later download this pack themselves:
 
 ```bash
-git clone https://github.com/espyal/espyal-queries.git   # no npm install needed to use it (only to run its tests)
-
-espyal scan ./some-repo --queries ./espyal-queries                 # text summary
-espyal scan ./some-repo --queries ./espyal-queries --format sarif   # SARIF 2.1.0
-espyal rules list --queries ./espyal-queries
+npm install -g @espyal/espyal
+espyal scan ./some-repo                   # text summary
+espyal scan ./some-repo --format sarif    # SARIF 2.1.0
+espyal rules list
 ```
 
-`ESPYAL_QUERIES=/path/to/espyal-queries` works in place of `--queries`. Once both packages are published to npm,
-installing this package next to `espyal` will work too (globally, or in a tools directory outside the repositories you
-scan: a pack inside the scanned repository is refused); neither is published yet. Use espyal 0.2.0 or later.
+The first run downloads the `main` branch to `~/.espyal/espyal-queries`. Each later run compares `version.txt` with the
+one on `main`, and downloads the pack again when `main` has a higher version. If that fails, or if the new pack needs a
+newer Espyal, the downloaded pack stays in use.
+
+To use a pack you choose, such as a checkout at a fixed version, pass `--queries <dir>` or set `ESPYAL_QUERIES=<dir>`.
+Nothing is downloaded then. This is also how to use the pack with espyal 0.2.0:
+
+```bash
+git clone --branch v0.4.0 https://github.com/espyal/espyal-queries.git   # no npm install needed to use it
+espyal scan ./some-repo --queries ./espyal-queries
+```
+
+Espyal refuses a pack inside the repository it scans.
 
 ## Compatibility
 
@@ -33,8 +41,8 @@ scan: a pack inside the scanned repository is refused); neither is published yet
 ```
 
 Espyal refuses to run a pack whose `queryApi` differs from its own or whose `graphSchema` list lacks the graph's schema
-version, and says which versions it found. The pack's own version (`version` in `package.json`) moves independently of
-the engine's.
+version, and says which versions it found. The pack's own version (`version.txt`, repeated in `package.json`) moves
+independently of the engine's.
 
 ## Layout
 
@@ -53,8 +61,8 @@ are rejected. Espyal loads the files with Node's type stripping in a sandboxed p
 
 ## Testing
 
-Requires Node.js 22.18 or newer, and Espyal built next to this checkout (`devDependencies` has `"espyal": "file:../espyal"`
-until Espyal is published to npm; run `npm run build` in `../espyal` first).
+Requires Node.js 22.18 or newer, and Espyal built next to this checkout (`devDependencies` has `"espyal": "file:../espyal"`;
+run `npm ci` in `../espyal` first).
 
 ```bash
 npm test                          # validate the pack, then run every rule on its test repositories
@@ -85,15 +93,13 @@ root `.github/workflows/`.
   is not a sanitizer unless its effect in that sink context is established.
 - `npm test`, `npm run typecheck` and `npm run lint` must pass. Record user-visible changes in `CHANGELOG.md`.
 
-## Release
+## Branches and release
 
-1. In one commit on `main`, set the version (`npm version <version> --no-git-tag-version`) and rename "Unreleased" in
-   `CHANGELOG.md` to that version.
-2. Tag the commit and push the tag: `git tag v<version> && git push origin v<version>`.
+Work goes to `dev`. `main` is what every Espyal installation downloads, so a push to `main` is a release:
 
-`.github/workflows/release.yml` tests and packs the tag, publishes it to npm through
-[trusted publishing](https://docs.npmjs.com/trusted-publishers/) (no token is stored), and creates the GitHub release with
-the package, its checksum and that version's changelog.
+1. On `dev`, set the new version in `version.txt` and `package.json`, and add it to `CHANGELOG.md`. CI fails when `lib/`
+   or `rules/` differ from `main` and the version is not higher: installations would never get the change.
+2. When CI has passed on `dev`, fast-forward `main`: `git push origin dev:main`.
 
 ## License
 

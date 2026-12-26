@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
+- Espyal 0.3.0 and later download the pack from the `main` branch to `~/.espyal/espyal-queries` and update it when
+  `version.txt` there is higher. The pack is not published to npm.
 - Rule descriptions no longer cite internal decision numbers. No rule reports anything different.
 - Package metadata links to the repository, the rule catalog and the issue tracker. There is a security policy.
 
