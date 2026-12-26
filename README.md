@@ -13,7 +13,7 @@ The pack is used from a path; Espyal never downloads or discovers queries on its
 the repository it scans.
 
 ```bash
-git clone <this repository> espyal-queries   # no npm install needed to use it (only to run its tests)
+git clone https://github.com/espyal/espyal-queries.git   # no npm install needed to use it (only to run its tests)
 
 espyal scan ./some-repo --queries ./espyal-queries                 # text summary
 espyal scan ./some-repo --queries ./espyal-queries --format sarif   # SARIF 2.1.0
