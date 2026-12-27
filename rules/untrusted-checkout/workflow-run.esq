@@ -44,4 +44,5 @@ export default {
     ],
     tags: ["untrusted-checkout", "pwn-request", "workflow_run"],
     ruleset: ["default", "strict"],
+    red: true,
 } satisfies EsqFlowRule;

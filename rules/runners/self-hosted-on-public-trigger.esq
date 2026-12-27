@@ -76,4 +76,5 @@ export default {
     ],
     tags: ["runners"],
     ruleset: ["default", "strict"],
+    red: true,
 } satisfies EsqGraphRule;

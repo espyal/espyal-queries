@@ -63,4 +63,5 @@ ${published(k)}`
     ],
     tags: ["artifacts", "workflow_run", "supply-chain"],
     ruleset: ["default", "strict"],
+    red: true,
 } satisfies EsqGraphRule;

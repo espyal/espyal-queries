@@ -50,4 +50,5 @@ RETURN u.id AS id, 'possible' AS certainty, [ss.id, cv.id] + ev AS evidence`,
     ],
     tags: ["cache", "supply-chain", "untrusted-code"],
     ruleset: ["default", "strict"],
+    red: true,
 } satisfies EsqGraphRule;

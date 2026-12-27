@@ -70,4 +70,5 @@ export default {
     ],
     tags: ["authorization", "toctou", "untrusted-checkout"],
     ruleset: ["default", "strict"],
+    red: true,
 } satisfies EsqFlowRule;

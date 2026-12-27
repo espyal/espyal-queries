@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+- `red: true` on 20 rules whose violation can lead to a compromise that reaches others (Espyal Red). No rule reports
+  anything different. The field needs the types of the next espyal release; older engines load the pack and ignore it.
+
 ## 0.4.1
 
 - Espyal 0.3.0 and later download the pack from the `main` branch to `~/.espyal/espyal-queries` and update it when

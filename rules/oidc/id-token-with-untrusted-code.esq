@@ -37,4 +37,5 @@ WITH p, collect(DISTINCT x.id) AS ev RETURN p.id AS id, ev AS evidence`,
     ],
     tags: ["oidc", "permissions", "untrusted-code"],
     ruleset: ["default", "strict"],
+    red: true,
 } satisfies EsqGraphRule;

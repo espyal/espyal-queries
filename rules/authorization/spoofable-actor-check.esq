@@ -98,4 +98,5 @@ RETURN DISTINCT c.id AS id`,
     ],
     tags: ["authorization"],
     ruleset: ["default", "strict"],
+    red: true,
 } satisfies EsqGraphRule;

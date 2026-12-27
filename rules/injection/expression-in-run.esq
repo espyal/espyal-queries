@@ -54,4 +54,5 @@ export default {
     ],
     tags: ["injection", "shell"],
     ruleset: ["default", "strict"],
+    red: true,
 } satisfies EsqFlowRule;

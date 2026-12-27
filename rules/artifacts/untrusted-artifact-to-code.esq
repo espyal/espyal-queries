@@ -56,4 +56,5 @@ export default {
     ],
     tags: ["artifacts", "workflow_run", "untrusted-input"],
     ruleset: ["default", "strict"],
+    red: true,
 } satisfies EsqFlowRule;
