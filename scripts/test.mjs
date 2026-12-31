@@ -2,7 +2,9 @@
 // must be reported, neg-<case>/ must not (a neg-<case> named like a pos-<case> is that case's patched control, and every
 // rule needs one). Optional <case>.expect.json: the exact findings, as sorted "file:line" strings ("file:line
 // [suppressed]" for a finding a barrier suppresses). Optional <case>.settings.json: the repository's settings on GitHub;
-// a finding they block does not count as reported ("file:line [blocked]"). `npm test -- <rule-id>...` runs only these rules.
+// a finding they block does not count as reported ("file:line [blocked]"). A capability or consequence rule reports when
+// it has a result that is not blocked; its strings are "file:line [state, interaction] from <rule of the finding>".
+// `npm test -- <rule-id>...` runs only these rules.
 import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +33,8 @@ let ran = 0;
 let casesRun = 0;
 const where = (f) =>
     `${f.location.file}:${f.location.startLine}${f.suppression ? " [suppressed]" : ""}${f.blockedBy ? " [blocked]" : ""}`;
+const step = (c) =>
+    `${c.steps.at(-1).location.file}:${c.steps.at(-1).location.startLine} [${c.state}, ${c.interaction}] from ${c.steps[0].ruleId}`;
 for (const rule of pack.rules) {
     if (only.length && !only.includes(rule.id)) continue;
     ran++;
@@ -59,20 +63,27 @@ for (const rule of pack.rules) {
         const target = await openRepository(join(dir, name), { settings });
         try {
             const res = await runRules(target, rules, { report });
-            const mine = res.findings.filter((f) => f.ruleId === rule.id);
-            const fired = mine.some((f) => !f.suppression && !f.blockedBy);
+            const chain = { capability: res.capabilities, consequence: res.chains }[rule.kind];
+            const mine = (chain ?? res.findings).filter((f) => f.ruleId === rule.id);
+            const fired = mine.some((f) => (chain ? f.state !== "blocked" : !f.suppression && !f.blockedBy));
             const expectFile = join(dir, `${name}.expect.json`);
             const expect = existsSync(expectFile) ? JSON.parse(readFileSync(expectFile, "utf-8")).sort() : null;
-            const got = mine.map(where).sort();
+            const got = mine.map(chain ? step : where).sort();
             const exact = !expect || JSON.stringify(got) === JSON.stringify(expect);
             const ok = !res.errors.length && fired === name.startsWith("pos-") && exact;
             if (!ok) failed++;
             console.log(
-                `${ok ? "ok  " : "FAIL"} ${rule.id} ${name} (${got.length} finding(s))${res.errors.map((e) => ` ${e.message}`).join("")}`
+                `${ok ? "ok  " : "FAIL"} ${rule.id} ${name} (${got.length} ${chain ? "chain" : "finding"}(s))${res.errors.map((e) => ` ${e.message}`).join("")}`
             );
             if (!exact) console.log(`     findings: got ${JSON.stringify(got)}, want ${JSON.stringify(expect)}`);
             if (!ok && !exact) continue;
-            if (!ok) for (const f of mine) console.log(`     ${where(f)} ${f.confidence} ${f.status}: ${f.message}`);
+            if (!ok)
+                for (const f of mine)
+                    console.log(
+                        chain
+                            ? `     ${step(f)}: ${f.steps.map((x) => x.text).join(" > ")}`
+                            : `     ${where(f)} ${f.confidence} ${f.status}: ${f.message}`
+                    );
         } finally {
             await target.db.close();
         }

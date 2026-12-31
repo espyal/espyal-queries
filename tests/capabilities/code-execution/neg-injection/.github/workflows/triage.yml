@@ -1,0 +1,11 @@
+name: Triage
+on: issue_comment
+permissions:
+  contents: read
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$BODY"
+        env:
+          BODY: ${{ github.event.comment.body }}

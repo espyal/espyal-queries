@@ -1,0 +1,29 @@
+import type { EsqCapabilityRule } from "espyal/query";
+import { flaggedIn, onlyUnprivileged, UNTRUSTED_EXECUTION } from "../../lib/contexts.esq";
+
+const inJob = `MATCH (x:Node), (j:Node {type: 'Job'}) WHERE ${flaggedIn("j", "x")} AND NOT ${onlyUnprivileged("j")}`;
+
+export default {
+    id: "capabilities/code-execution",
+    kind: "capability",
+    name: "Outside code runs in a job",
+    message: "Code of an outsider runs in this job, with everything the job can use",
+    description:
+        "A finding of the injection, untrusted-checkout or artifact rules means that code of an outsider runs in a job with the rights of the repository: its token, the secrets that its steps get, and the files that it makes. Fork pull request events are left out: their runs have a read-only token and no secrets.",
+    invariant: "What a job can do is available to all code that runs in it.",
+    severity: "high",
+    remediation: "Fix the finding, or take the rights away from the job that runs outside code.",
+    references: ["https://docs.github.com/en/actions/reference/security/secure-use"],
+    tags: ["chain"],
+    ruleset: ["default", "strict"],
+    links: [
+        {
+            after: UNTRUSTED_EXECUTION,
+            cypher: `${inJob} RETURN DISTINCT x.id AS from, x.id AS id, concat('Outside code runs in the job ', j.name) AS text, [j.id] AS evidence`,
+        },
+        {
+            after: ["authorization/mutable-ref-after-approval"],
+            cypher: `${inJob} RETURN DISTINCT x.id AS from, x.id AS id, 'maintainer' AS interaction, concat('Outside code runs in the job ', j.name, ' after a person approved an earlier version of it') AS text, [j.id] AS evidence`,
+        },
+    ],
+} satisfies EsqCapabilityRule;

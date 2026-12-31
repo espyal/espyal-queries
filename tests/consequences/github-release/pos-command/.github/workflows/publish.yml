@@ -1,0 +1,16 @@
+name: Publish
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    if: github.repository == 'example-org/example'
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release create nightly dist/app
+        env:
+          GH_TOKEN: ${{ github.token }}

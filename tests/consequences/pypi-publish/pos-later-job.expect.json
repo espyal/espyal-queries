@@ -1,0 +1,4 @@
+[
+    ".github/workflows/release.yml:23 [confirmed, none] from artifacts/untrusted-artifact-published",
+    ".github/workflows/release.yml:23 [confirmed, none] from injection/expression-in-run"
+]

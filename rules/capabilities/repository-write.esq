@@ -1,0 +1,81 @@
+import type { EsqCapabilityRule } from "espyal/query";
+import { declares, defaultUnknown, defaultWrites, otherToken } from "../../lib/chains.esq";
+import { flaggedIn, inside } from "../../lib/contexts.esq";
+import { strs } from "../../lib/cypher.esq";
+
+// Merges a pull request without a person (each action's README).
+const MERGE_ACTIONS = [
+    "pascalgn/automerge-action",
+    "peter-evans/enable-pull-request-automerge",
+    "fastify/github-action-merge-dependabot",
+    "ahmadnassri/action-dependabot-auto-merge",
+    "reitermarkus/automerge",
+];
+// What the default branch requires, from the repository's settings (`rs` may be missing: nothing is known then).
+const branch = (cond: string) => `EXISTS { MATCH (rs:Node {type: 'RepositorySettings'}) WHERE ${cond} }`;
+const KNOWN = branch(`rs.props CONTAINS '"branchReviews":'`);
+const REVIEWS = branch(`regexp_matches(rs.props, '"branchReviews":[1-9]')`);
+const ONE_REVIEW = branch(`regexp_matches(rs.props, '"branchReviews":1[,}]')`);
+const CHECKS = branch(`rs.props CONTAINS '"branchChecks":true'`);
+// The job approves the pull request itself, which counts as one review unless the repository forbids it.
+const APPROVES = `(EXISTS { MATCH (ac:Node {type: 'ShellCommand', name: 'gh'}) WHERE ${inside("ac", "j")} AND ac.props CONTAINS '"args":["pr","review"' AND ac.props CONTAINS '"--approve"' } OR EXISTS { MATCH (j)-[:HAS_STEP]->(:Node)-[:CALLS_ACTION]->(ar:Node) WHERE lower(ar.name) STARTS WITH 'hmarr/auto-approve-action@' }) AND NOT ${branch(`rs.props CONTAINS '"actionsCanApprovePullRequests":false'`)}`;
+// The action fails unless Dependabot opened the pull request (its README); with skip-verification it checks less.
+const FETCH_METADATA = `EXISTS { MATCH (j)-[:HAS_STEP]->(fs:Node)-[:CALLS_ACTION]->(fr:Node) WHERE lower(fr.name) STARTS WITH 'dependabot/fetch-metadata@' AND fs.startOffset < m.startOffset AND NOT EXISTS { MATCH (fs)-[:DECLARES]->(:Node {type: 'Argument', name: 'skip-verification'}) } AND NOT EXISTS { MATCH (ce:Node {type: 'Pair', name: 'continue-on-error'}) WHERE ${inside("ce", "fs")} } }`;
+
+const state = (extra = "") => `CASE ${extra} WHEN ${REVIEWS} AND NOT (${ONE_REVIEW} AND ${APPROVES}) THEN 'blocked'
+WHEN NOT (${declares("j", "contents")} OR ${defaultWrites("j")}) THEN 'unknown' WHEN NOT ${KNOWN} THEN 'unknown' WHEN ${CHECKS} OR ${REVIEWS} THEN 'conditional' ELSE 'confirmed' END`;
+const why = (
+    extra = ""
+) => `CASE ${extra} WHEN ${REVIEWS} AND NOT (${ONE_REVIEW} AND ${APPROVES}) THEN '. Stopped: the default branch requires an approving review'
+WHEN NOT (${declares("j", "contents")} OR ${defaultWrites("j")}) THEN '. What the token of the job may write is not known' WHEN NOT ${KNOWN} THEN '. Whether the default branch requires a review is not known' WHEN ${REVIEWS} THEN '. The job gives the required review itself' WHEN ${CHECKS} THEN '. The required checks have to pass' ELSE '' END`;
+const canWrite = `(${declares("j", "contents")} OR ${defaultWrites("j")} OR ${defaultUnknown("j")} OR ${otherToken("j")})`;
+
+const merges = (bind: string) => `MATCH (x:Node), (j:Node {type: 'Job'}) WHERE ${flaggedIn("j", "x")}
+WITH x, j ${bind}
+WITH DISTINCT x, j, m
+MATCH (el:Node)-[:HAS_CONDITION]->(x) WHERE (el.id = j.id OR ${inside("m", "el")}) AND ${canWrite}
+RETURN DISTINCT x.id AS from, x.id AS id, ${state(`WHEN ${FETCH_METADATA} THEN 'blocked'`)} AS state,
+concat('The job merges the pull request without a person', ${why(`WHEN ${FETCH_METADATA} THEN '. Stopped: dependabot/fetch-metadata fails unless Dependabot opened the pull request'`)}) AS text, [m.id] AS evidence`;
+
+export default {
+    id: "capabilities/repository-write",
+    kind: "capability",
+    name: "An outsider can change the default branch",
+    message: "An outsider can bring code into the default branch without a review",
+    description:
+        "Outside code runs in a job whose token can write to the repository, or a job merges a pull request after a check that an outsider can pass. The code of the default branch is what later runs build and publish. Required reviews of the default branch stop this. The GITHUB_TOKEN cannot change workflow files, and what it pushes starts no workflow.",
+    invariant: "Code reaches the default branch only after a person of the project agreed to it.",
+    severity: "high",
+    remediation:
+        "Require a review for the default branch, and give contents: write only to jobs that run no outside code.",
+    references: [
+        "https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets",
+        "https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow",
+        "https://docs.github.com/en/code-security/dependabot/working-with-dependabot/automating-dependabot-with-github-actions",
+    ],
+    limitations: [
+        "Who may bypass the rules of the branch is not read.",
+        "Classic branch protection does not say publicly what it requires: the state is unknown then.",
+        "What a token other than the GITHUB_TOKEN may do is not known.",
+    ],
+    tags: ["chain"],
+    ruleset: ["default", "strict"],
+    links: [
+        {
+            after: ["capabilities/code-execution"],
+            cypher: `MATCH (x:Node), (j:Node {type: 'Job'}) WHERE ${flaggedIn("j", "x")} AND ${canWrite}
+RETURN DISTINCT x.id AS from, x.id AS id, ${state()} AS state, concat('The token of the job ', j.name, ' can write to the repository', ${why()}) AS text, [j.id] AS evidence`,
+        },
+        {
+            after: ["authorization/spoofable-actor-check"],
+            cypher: [
+                merges(
+                    `MATCH (m:Node {type: 'ShellCommand', name: 'gh'}) WHERE ${inside("m", "j")} AND m.props CONTAINS '"args":["pr","merge"'`
+                ),
+                merges(
+                    `MATCH (j)-[:HAS_STEP]->(m:Node)-[:CALLS_ACTION]->(ma:Node) WHERE split_part(lower(ma.name), '@', 1) IN ${strs(MERGE_ACTIONS)}`
+                ),
+            ],
+        },
+    ],
+} satisfies EsqCapabilityRule;

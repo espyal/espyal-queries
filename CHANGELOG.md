@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0
+
+Needs espyal 0.7.0. Older engines refuse this pack.
+
+- New `capabilities/code-execution` and `capabilities/repository-write`: what an outsider holds after a finding.
+- New `consequences/pypi-publish`, `npm-publish`, `github-release` and `container-publish`: whether that reaches a job
+  that publishes, in the attacked job, through files of the same run, or through the code of the default branch.
+  Environments with reviewers, required reviews and switched-off workflows stop a chain; what was not read is unknown.
+- These rules report chains, not findings: the findings of all other rules are the same as in 0.6.0.
+
 ## 0.6.0
 
 Needs espyal 0.6.0 (graph schema 9). Older engines refuse this pack, and espyal 0.6.0 refuses older packs: upgrade both.

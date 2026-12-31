@@ -1,0 +1,14 @@
+name: Publish
+on:
+  workflow_run:
+    workflows: [Nightly]
+    types: [completed]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker push registry.example/app:latest

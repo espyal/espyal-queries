@@ -47,13 +47,13 @@ independently of the engine's.
 
 ## Layout
 
-| Path                                             | What's there                                                                                                            |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| `lib/*.esq`                                      | Shared specifications, imported by rules: untrusted sources, sinks, barriers, execution contexts, Cypher helpers        |
-| `rules/<category>/<slug>.esq`                    | One rule per file, default-exported; its id is `<category>/<slug>`                                                      |
-| `tests/<category>/<slug>/pos-<case>/`            | A small repository the rule must report                                                                                 |
-| `tests/<category>/<slug>/neg-<case>/`            | A repository it must not report. A `neg-<case>` with the same `<case>` as a `pos-<case>` is that case's patched control |
-| `tests/<category>/<slug>/pos-<case>.expect.json` | Optional: the exact findings expected, as `"file:line"` strings                                                         |
+| Path                                             | What's there                                                                                                                         |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `lib/*.esq`                                      | Shared specifications, imported by rules: untrusted sources, sinks, barriers, execution contexts, Cypher helpers                     |
+| `rules/<category>/<slug>.esq`                    | One rule per file, default-exported; its id is `<category>/<slug>`                                                                   |
+| `tests/<category>/<slug>/pos-<case>/`            | A small repository the rule must report                                                                                              |
+| `tests/<category>/<slug>/neg-<case>/`            | A repository it must not report. A `neg-<case>` with the same `<case>` as a `pos-<case>` is that case's patched control              |
+| `tests/<category>/<slug>/pos-<case>.expect.json` | Optional: the exact findings expected, as `"file:line"` strings. For capabilities and chains also `[state, interaction] from <rule>` |
 
 An `.esq` file is TypeScript that builds data: Cypher selectors and flow options. It imports types with
 `import type { … } from "espyal/query"` and other `.esq` files by relative path. Exports must be plain data; functions

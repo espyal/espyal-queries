@@ -1,0 +1,7 @@
+name: Nightly
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+jobs:
+  image:
+    uses: ./.github/workflows/publish.yml

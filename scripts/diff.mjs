@@ -13,6 +13,8 @@
 //   - exclusions and interceptors (query level): the ($sink, $source) bindings the engine ran each with, and the rows of
 //     every binding of a case replayed with the same parameters on the merged graph;
 //   - rules: the merged run's findings (rule, file, line, suppressed, confidence, status) against the union.
+// A chain is compared by the rows of its links, not as a whole: only those within one case, because the capabilities of
+// one case reach the sinks of every other one in the merged repository.
 // A difference fails unless scripts/diff-allow.json lists it ({group, line, reason}). `npm run test:diff`.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -215,7 +217,7 @@ const visit = (s, at) => {
     for (const [k, u] of Object.entries(s.uses ?? {})) visit(u, `${at}.uses.${k}`);
 };
 for (const r of rules) {
-    for (const k of r.kind === "graph" ? ["match"] : ["sinks", "sources", "barriers"])
+    for (const k of ["match", "sinks", "sources", "barriers", "links"])
         list(r[k]).forEach((s, i) => visit(s, `${r.id} ${k}[${i}]`));
     for (const k of ["exclusions", "interceptors"])
         (r[k] ?? []).forEach((q, i) => label(q, `${r.id} ${k}[${i}]`, "annotation"));
@@ -288,14 +290,22 @@ if (worker) {
             if (a.get(k) !== b.get(k)) lost.push(`${k} ${a.get(k) ?? 0} -> ${b.get(k) ?? 0}`);
         const st = await analyse(c.staged);
         const rule = c.name.split("/").slice(0, 2).join("/");
-        const mine = st.res.findings.filter((f) => f.ruleId === rule);
-        if (mine.some((f) => !f.suppression) !== basename(c.dir).startsWith("pos-"))
+        const chain = { capabilities: st.res.capabilities, consequences: st.res.chains }[rule.split("/")[0]];
+        const mine = (chain ?? st.res.findings).filter((f) => f.ruleId === rule);
+        const fired = mine.some((f) => (chain ? f.state !== "blocked" : !f.suppression));
+        if (fired !== basename(c.dir).startsWith("pos-"))
             lost.push(`${rule} ${mine.length ? "fires" : "does not fire"}`);
         if (existsSync(`${c.dir}.expect.json`)) {
             const want = JSON.parse(readFileSync(`${c.dir}.expect.json`, "utf8")).sort();
-            const got = mine.map(
-                (f) => `${c.back.get(f.location.file)}:${f.location.startLine}${f.suppression ? " [suppressed]" : ""}`
-            );
+            const got = mine.map((f) => {
+                const l = chain ? f.steps.at(-1).location : f.location;
+                const more = chain
+                    ? ` [${f.state}, ${f.interaction}] from ${f.steps[0].ruleId}`
+                    : f.suppression
+                      ? " [suppressed]"
+                      : "";
+                return `${c.back.get(l.file)}:${l.startLine}${more}`;
+            });
             if (JSON.stringify(got.sort()) !== JSON.stringify(want))
                 lost.push(`${rule} reports ${JSON.stringify(got)}`);
         }
@@ -401,16 +411,21 @@ const where = (id) => {
     return x ? `${x.type} ${orig(x.file)}@${x.s}-${x.e}` : id;
 };
 const showRow = (r) => {
-    const { id, anchor, ...rest } = JSON.parse(r);
+    const { id, anchor, from, ...rest } = JSON.parse(r);
     const more = Object.entries(rest).map(([k, v]) => ` ${k}=${JSON.stringify(v)}`);
-    return `${where(id)}${anchor && anchor !== id ? ` anchor ${where(anchor)}` : ""}${more.join("")}`;
+    return `${from ? `${where(from)} to ` : ""}${where(id)}${anchor && anchor !== id ? ` anchor ${where(anchor)}` : ""}${more.join("")}`;
 };
 // Merged rows of an excluded case's files are not compared (its staged rows are not in the union).
 const out = (id) => excluded.has(caseOf(mergedNodes.get(id)?.file));
 for (const q of new Set([...unionRows.keys(), ...merged.rows.keys()])) {
     const [u, m] = [unionRows.get(q) ?? new Map(), merged.rows.get(q) ?? new Set()];
     for (const [r, c] of u) if (!m.has(r)) differ(group(q), `lost (${c.name}): ${showRow(r)}`);
-    for (const r of m) if (!u.has(r) && !out(JSON.parse(r).id)) differ(group(q), `added: ${showRow(r)}`);
+    for (const r of m) {
+        const { id, from } = JSON.parse(r);
+        // One case's repository-wide capability reaches the sinks of all others in the merged repository.
+        if (from && caseOf(mergedNodes.get(from)?.file) !== caseOf(mergedNodes.get(id)?.file)) continue;
+        if (!u.has(r) && !out(id)) differ(group(q), `added: ${showRow(r)}`);
+    }
 }
 const mergedBindings = new Set(merged.calls.map(([q, p]) => bindingKey(q, p)));
 const showBinding = (b) => {
@@ -432,7 +447,9 @@ for (const [k, c] of unionFindings)
 for (const [k, f] of mergedFindings)
     if (!unionFindings.has(k) && !out(f.location.node)) differ(`rule ${f.ruleId}`, `added: ${showFinding(k)}`);
 const mergedUnknowns = new Map(
-    merged.res.unknowns.filter((u) => u.reason === "truncated").map((u) => [unknownKey(u), u])
+    merged.res.unknowns
+        .filter((u) => u.reason === "truncated" && !/^consequences\//.test(u.ruleId))
+        .map((u) => [unknownKey(u), u])
 );
 for (const [k, c] of unionUnknowns)
     if (!mergedUnknowns.has(k)) differ(`rule ${JSON.parse(k)[0]}`, `truncation lost (${c.name}): ${k}`);

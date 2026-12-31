@@ -1,0 +1,15 @@
+name: Release on request
+on: issue_comment
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "$BODY"
+        env:
+          BODY: ${{ github.event.comment.body }}
+      - run: twine upload dist/*
+        env:
+          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}

@@ -1,0 +1,272 @@
+// What a finding leads to (docs: guides/attack-chains): the first-level sinks are the findings, the capabilities say
+// what somebody holds after them, and the second-level sinks here are jobs that publish. A link's `state` is the worst
+// that applies: `blocked` (a control that was read stops it), `unknown` (a fact that nobody could read), `conditional`
+// (an `if:`), else `confirmed`. `interaction` says whether a person of the project has to act for it.
+// Basis: GitHub Docs, "Triggering a workflow" (events of the GITHUB_TOKEN start no run, except workflow_dispatch and
+// repository_dispatch), "Events that trigger workflows", "Managing environments for deployment", "Available rules for
+// rulesets".
+import type { EsqConsequenceRule, EsqLink, EsqSelector } from "espyal/query";
+import { effect } from "./catalogs.esq";
+import { effectivePermission, flaggedIn, grantsWrite, inside, unknownDefault, usesValue, UP } from "./contexts.esq";
+import { prop, str, strs } from "./cypher.esq";
+
+/** What can be published to, with how it is seen. `actions`: publishes whenever it runs. */
+type Target = {
+    programs: readonly string[];
+    effect: "publishes" | "writes-release";
+    args?: string;
+    actions: readonly string[];
+    /** Publishes only with this input, unless it says `false`. */
+    withInput?: { actions: readonly string[]; input: string };
+};
+export const TARGETS = {
+    pypi: {
+        programs: ["twine", "poetry", "uv", "flit", "hatch", "pdm", "maturin"],
+        effect: "publishes",
+        actions: ["pypa/gh-action-pypi-publish", "jrubics/poetry-publish"],
+    },
+    npm: {
+        programs: ["npm", "pnpm", "yarn", "bun", "lerna", "changeset", "semantic-release", "release-it"],
+        effect: "publishes",
+        actions: ["js-devtools/npm-publish", "cycjimmy/semantic-release-action"],
+        withInput: { actions: ["changesets/action"], input: "publish" },
+    },
+    release: {
+        programs: ["gh", "goreleaser", "semantic-release", "release-it"],
+        effect: "writes-release",
+        args: '"args":\\[("release","(create|upload|edit)"|"release"|\\]|"-)',
+        actions: [
+            "softprops/action-gh-release",
+            "ncipollo/release-action",
+            "svenstaro/upload-release-action",
+            "actions/create-release",
+            "actions/upload-release-asset",
+            "goreleaser/goreleaser-action",
+        ],
+    },
+    container: {
+        programs: ["docker", "podman", "buildah", "nerdctl", "skopeo", "crane"],
+        effect: "publishes",
+        actions: ["redhat-actions/push-to-registry"],
+        withInput: {
+            actions: ["docker/build-push-action", "docker/bake-action", "elgohr/publish-docker-github-action"],
+            input: "push",
+        },
+    },
+} as const satisfies Record<string, Target>;
+
+const publishesTo = (c: string, t: Target) =>
+    `(${c}.name IN ${strs(t.programs)} AND ${effect(c, t.effect)}${t.args ? ` AND regexp_matches(${c}.props, ${str(t.args)})` : ""} AND NOT regexp_matches(${c}.props, '"--dry-run"|"(localhost|127\\\\.0\\\\.0\\\\.1)[:/]'))`;
+const actionName = (r: string) => `split_part(lower(${r}.name), '@', 1)`;
+/** Cypher condition: step `s` passes `input`, and not `false`. */
+const passes = (s: string, input: string) =>
+    `EXISTS { MATCH (${s})-[:DECLARES]->(:Node {type: 'Argument', name: ${str(input)}})-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(iv:Node) WHERE lower(iv.value) <> 'false' }`;
+/** Cypher condition: step `s`, which uses `r`, publishes. */
+const stepPublishes = (s: string, r: string, t: Target) =>
+    `(${actionName(r)} IN ${strs(t.actions)}${t.withInput ? ` OR (${actionName(r)} IN ${strs(t.withInput.actions)} AND ${passes(s, t.withInput.input)})` : ""})`;
+
+/** Second-level sinks: the command or the `uses:` value of a job that publishes to `t`, itself, through a script or
+ * configuration file it runs, or through an action of the repository (one level each). */
+const sinksOf = (t: Target): EsqSelector => ({
+    cypher: [
+        `MATCH (c:Node {type: 'ShellCommand'}) WHERE ${publishesTo("c", t)}
+WITH c MATCH (j:Node {type: 'Job'}) WHERE ${inside("c", "j")} RETURN DISTINCT c.id AS id, j.id AS job`,
+        `MATCH (p:Node {type: 'ShellCommand'}) WHERE ${publishesTo("p", t)}
+WITH p MATCH (c:Node {type: 'ShellCommand'})-[:RESOLVES_TO|CALLS_SCRIPT]->(:Node)-[:EXECUTES]->(:Node)-[:CONTAINS]->(p)
+WITH DISTINCT c MATCH (j:Node {type: 'Job'}) WHERE ${inside("c", "j")} RETURN DISTINCT c.id AS id, j.id AS job`,
+        `MATCH (s:Node {type: 'Step'})-[:CALLS_ACTION]->(r:Node) WHERE ${stepPublishes("s", "r", t)}
+WITH DISTINCT s MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(s) WITH DISTINCT s, j ${usesValue("s", "u")} RETURN DISTINCT u.id AS id, j.id AS job`,
+        `MATCH (s:Node {type: 'Step'})-[:CALLS_ACTION]->(a:Node {type: 'Action'}) WHERE EXISTS { MATCH (c:Node {type: 'ShellCommand'}) WHERE c.file = a.file AND ${publishesTo("c", t)} } OR EXISTS { MATCH (a)-[:HAS_STEP]->(is:Node)-[:CALLS_ACTION]->(r:Node) WHERE ${stepPublishes("is", "r", t)} }
+WITH DISTINCT s MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(s) WITH DISTINCT s, j ${usesValue("s", "u")} RETURN DISTINCT u.id AS id, j.id AS job`,
+    ],
+});
+
+// ---- Rights of a job ------------------------------------------------------------------------------------------------
+
+/** Cypher condition: job `j` declares `scope: write`. */
+export const declares = (j: string, scope: string): string =>
+    `EXISTS { ${effectivePermission(j, "dp")} AND ${grantsWrite("dp", scope)} }`;
+const setting = (key: string, value: string | boolean | number) =>
+    `EXISTS { MATCH (st:Node {type: 'RepositorySettings'}) WHERE ${prop("st", key, value)} }`;
+/** Cypher condition: job `j` has the repository's default token, and that one can write. */
+export const defaultWrites = (j: string): string =>
+    `(${unknownDefault(j)} AND ${setting("defaultTokenPermissions", "write")})`;
+/** Cypher condition: job `j` has the repository's default token, and what that one can do is not known. */
+export const defaultUnknown = (j: string): string =>
+    `(${unknownDefault(j)} AND NOT ${setting("defaultTokenPermissions", "write")} AND NOT ${setting("defaultTokenPermissions", "read")})`;
+
+/** Cypher condition: job `j` hands a token other than the GITHUB_TOKEN to a command or action that acts on GitHub. Its
+ * events start workflows. */
+export const otherToken = (j: string): string =>
+    `EXISTS { MATCH (tv:Node)-[:HAS_EXPRESSION]->(te:Node) WHERE tv.type IN ['EnvVar', 'Argument'] AND lower(tv.name) IN ['gh_token', 'github_token', 'token', 'github-token', 'repo-token'] AND ${inside("tv", j)} AND EXISTS { MATCH (te)-[:READS]->(:Node) } AND NOT EXISTS { MATCH (te)-[:READS]->(tk:Node) WHERE tk.name IN ['GITHUB_TOKEN', 'github.token'] } }`;
+
+// ---- From write access to a publishing job ----------------------------------------------------------------------------
+
+/** Cypher condition: something before or in job `k` checks the repository out. */
+const checksOut = (k: string) =>
+    `EXISTS { MATCH (${k})-[:DEPENDS_ON*0..8]->(:Node {type: 'Job'})-[:HAS_STEP]->(:Node)-[:CALLS_ACTION]->(cr:Node) WHERE lower(cr.name) STARTS WITH 'actions/checkout@' }`;
+const environment = (k: string, value: string) =>
+    `EXISTS { MATCH (${k})-[:DEPENDS_ON*0..8]->(:Node {type: 'Job'})-[:USES_ENVIRONMENT]->(en:Node) WHERE en.value = ${str(value)} }`;
+const conditional = (k: string) => `EXISTS { MATCH (${k})-[:HAS_CONDITION]->(:Node) }`;
+/** Cypher condition: trigger `t` has the filter `key`. */
+const filter = (t: string, key: string) =>
+    `EXISTS { MATCH (fp:Node {type: 'Pair', name: ${str(key)}}) WHERE ${inside("fp", t)} }`;
+const TAGS_ONLY = `(t.name = 'push' AND ${filter("t", "tags")} AND NOT ${filter("t", "branches")} AND NOT ${filter("t", "branches-ignore")})`;
+
+/** What decides whether job `k` publishes once its workflow starts: [condition, state, sentence], worst first. */
+const GATES = (k: string): [string, string, string][] => [
+    [
+        environment(k, "reviewers"),
+        "blocked",
+        "Stopped: the job waits for the approval of a reviewer of its environment",
+    ],
+    [environment(k, "custom"), "unknown", "A custom protection rule of its environment decides, which was not read"],
+    [environment(k, "unknown"), "unknown", "Whether its environment needs an approval is not known"],
+    [conditional(k), "conditional", "The job has a condition (if:)"],
+];
+const cases = (rows: [string, string][], otherwise: string) =>
+    `CASE ${rows.map(([when, then]) => `WHEN ${when} THEN ${then}`).join(" ")} ELSE ${otherwise} END`;
+
+const OUTSIDE = `t.name IN ${strs(UP.filter((e) => e !== "workflow_run"))}`;
+/** Whether a person has to start the workflow, by its trigger `t`. `runs`: outside code runs in job `j` with the token;
+ * a merge alone cannot call the API. */
+const starts = (runs: string): [when: string, interaction: string, text: string][] => {
+    const own = "own"; // another token than the GITHUB_TOKEN
+    return [
+        ["t.name = 'schedule'", "'none'", "'it runs on a schedule, with the code of the default branch'"],
+        [OUTSIDE, "'none'", "concat('anybody can cause its event, ', t.name)"],
+        [
+            `t.name = 'workflow_dispatch' AND ${runs} AND (${declares("j", "actions")} OR ${defaultWrites("j")})`,
+            "'none'",
+            "'the token of the attacked job can start it (actions: write)'",
+        ],
+        [
+            `t.name = 'repository_dispatch' AND ${runs}`,
+            "'none'",
+            "'the token of the attacked job can start it (repository_dispatch)'",
+        ],
+        [
+            `t.name = 'push' AND NOT ${TAGS_ONLY} AND ${own}`,
+            "'none'",
+            "'the push itself starts it, because it is made with another token than the GITHUB_TOKEN'",
+        ],
+        [
+            `(${TAGS_ONLY} OR t.name IN ['release', 'create']) AND ${own} AND ${runs}`,
+            "'none'",
+            "'the token of the attacked job can make the tag or release that starts it'",
+        ],
+        [
+            `t.name = 'push' AND NOT ${TAGS_ONLY}`,
+            "'maintainer'",
+            "'the next push of a person starts it (what the GITHUB_TOKEN pushes or merges starts no workflow)'",
+        ],
+        [TAGS_ONLY, "'maintainer'", "'it starts when a person pushes a tag'"],
+        ["t.name = 'release'", "'maintainer'", "'it starts when a person publishes a release'"],
+        [
+            `t.name = 'workflow_run' AND EXISTS { MATCH (uw:Node {type: 'Workflow'})-[:HAS_TRIGGER]->(ut:Node), (uv:Node {type: 'Scalar'}) WHERE ${inside("uv", "t")} AND uv.value = uw.name AND ut.name IN ${strs(["schedule", ...UP])} }`,
+            "'none'",
+            "'it starts after a workflow that runs by itself or that anybody can start'",
+        ],
+        ["t.name = 'workflow_dispatch'", "'maintainer'", "'it starts when a person starts it by hand'"],
+    ];
+};
+
+/** Every way from write access to the repository (`$flagged`) to a sink: the trigger of its workflow, or of the one that
+ * calls it, and what stands before its job. */
+const fromRepository: string[] = [
+    "MATCH (kw)-[:HAS_TRIGGER]->(t:Node)",
+    "MATCH (cw:Node {type: 'Workflow'})-[:HAS_JOB]->(:Node)-[:CALLS_WORKFLOW]->(kw) WITH s, k, cw MATCH (cw)-[:HAS_TRIGGER]->(t:Node)",
+].map((triggers) => {
+    // Every condition is a column first: LadybugDB cannot evaluate this many subqueries inside one CASE,
+    // and fails when the WITH drops a node that one of them reads (so `k`, `j` and `own` stay).
+    const columns: string[] = [];
+    const col = (cond: string) => {
+        if (!columns.includes(cond)) columns.push(cond);
+        return `c${columns.indexOf(cond)}`;
+    };
+    const s = starts("x.type <> 'Condition'").map(([w, i, text]): [string, string, string] => [col(w), i, text]);
+    const g = GATES("k").map(([w, state, text]): [string, string, string] => [col(w), str(state), str(`. ${text}`)]);
+    const off = col(`t.props CONTAINS '"allowed":"no"'`);
+    const unseen = col(`NOT ${checksOut("k")}`);
+    const gates: [string, string, string][] = [
+        [off, "'blocked'", "'. Stopped: a setting on GitHub keeps this event from starting it'"],
+        ...g.slice(0, 3),
+        [unseen, "'unknown'", "'. It was not seen to publish code of the repository'"],
+        ...g.slice(3),
+        [col("t.name = 'workflow_run'"), "'conditional'", "''"],
+    ];
+    const pick = (rows: [string, string, string][], i: 1 | 2, otherwise: string) =>
+        cases(
+            rows.map((r): [string, string] => [r[0], r[i]]),
+            otherwise
+        );
+    return `MATCH (s:Node), (k:Node {type: 'Job'}) WHERE s.id IN $sinks AND ${inside("s", "k")}
+WITH s, k MATCH (kw:Node {type: 'Workflow'})-[:HAS_JOB]->(k)
+WITH s, k, kw ${triggers} WHERE NOT t.name IN ['workflow_call', 'pull_request']
+WITH DISTINCT s, k, t
+MATCH (x:Node), (j:Node {type: 'Job'}) WHERE x.id IN $flagged AND ${flaggedIn("j", "x")}
+WITH s, k, t, x, j, ${otherToken("j")} AS own
+WITH s, x, t, k, j, own, ${columns.map((c, i) => `coalesce(${c}, false) AS c${i}`).join(", ")}
+RETURN x.id AS from, s.id AS id, ${pick(gates, 1, "'confirmed'")} AS state, ${pick(s, 1, "'maintainer'")} AS interaction,
+concat('Code from the repository is published: ', ${pick(s, 2, "concat('it starts on ', t.name)")}, ${pick(gates, 2, "''")}) AS text, [t.id] AS evidence`;
+});
+
+// ---- Without the repository -------------------------------------------------------------------------------------------
+
+const stepCondition = (s: string) =>
+    `EXISTS { MATCH (cs:Node {type: 'Step'})-[:HAS_CONDITION]->(:Node) WHERE ${inside(s, "cs")} }`;
+const approved = GATES("k")[0];
+
+/** The attacked job publishes by itself. */
+const sameJob = `MATCH (s:Node), (k:Node {type: 'Job'}) WHERE s.id IN $sinks AND ${inside("s", "k")}
+WITH s, k MATCH (x:Node) WHERE ${flaggedIn("k", "x")}
+RETURN DISTINCT x.id AS from, s.id AS id,
+CASE WHEN ${approved[0]} THEN 'blocked' WHEN x.file = s.file AND x.startOffset > s.endOffset THEN 'conditional' WHEN ${stepCondition("s")} THEN 'conditional' ELSE 'confirmed' END AS state,
+concat('The attacked job itself publishes', CASE WHEN ${approved[0]} THEN ${str(`. ${approved[2]}`)} WHEN x.file = s.file AND x.startOffset > s.endOffset THEN ', before the outside code runs: only what is left of its credentials helps' WHEN ${stepCondition("s")} THEN '. The step has a condition (if:)' ELSE ': the outside code runs before it' END) AS text`;
+
+/** A later job of the same run publishes files that the attacked job made. */
+const laterJob = `MATCH (s:Node), (k:Node {type: 'Job'}) WHERE s.id IN $sinks AND ${inside("s", "k")}
+WITH s, k MATCH (k)-[:HAS_STEP]->(ds:Node)-[dw:WRITES]->(d:Node {type: 'ResourceVersion'}) WHERE ds.startOffset < s.startOffset
+WITH DISTINCT s, k, d MATCH (av:Node {type: 'ResourceVersion'})-[l:FLOWS_TO]->(d) WHERE l.props CONTAINS '"channel":"artifact"' AND l.props CONTAINS '"run":"same"'
+WITH DISTINCT s, k, av MATCH (j:Node {type: 'Job'})-[:HAS_STEP]->(:Node {type: 'Step'})-[:WRITES]->(av) WHERE j.id <> k.id
+WITH DISTINCT s, k, av, j MATCH (x:Node) WHERE ${flaggedIn("j", "x")}
+RETURN DISTINCT x.id AS from, s.id AS id,
+${cases(
+    GATES("k").map(([w, st]): [string, string] => [w, str(st)]),
+    "'confirmed'"
+)} AS state,
+concat('A later job of the same run publishes files that the attacked job made', ${cases(
+    GATES("k").map(([w, , text]): [string, string] => [w, str(`. ${text}`)]),
+    "''"
+)}) AS text, [av.id] AS evidence`;
+
+/** A finding that is already about what a publishing job takes in: its files, or its cache. */
+const intake = `MATCH (s:Node), (k:Node {type: 'Job'}) WHERE s.id IN $sinks AND ${inside("s", "k")}
+WITH s, k MATCH (x:Node) WHERE x.id IN $flagged AND ${inside("x", "k")} AND x.startOffset <= s.startOffset
+RETURN DISTINCT x.id AS from, s.id AS id,
+CASE WHEN ${approved[0]} THEN 'blocked' WHEN ${stepCondition("s")} THEN 'conditional' ELSE 'confirmed' END AS state,
+concat('The job publishes after it took in what the attacker controls', CASE WHEN ${approved[0]} THEN ${str(`. ${approved[2]}`)} WHEN ${stepCondition("s")} THEN '. The step has a condition (if:)' ELSE '' END) AS text`;
+
+/** The sinks and links of the consequence rule for one target. */
+export const publishing = (target: keyof typeof TARGETS): Pick<EsqConsequenceRule, "target" | "sinks" | "links"> => {
+    const sinks = sinksOf(TARGETS[target]);
+    const link = (after: string[], cypher: string | string[]): EsqLink => ({ after, uses: { sinks }, cypher });
+    return {
+        target,
+        sinks,
+        links: [
+            link(["capabilities/code-execution"], [sameJob, laterJob]),
+            link(["capabilities/repository-write"], fromRepository),
+            link(["artifacts/untrusted-artifact-published", "cache/poisonable-cache-restore"], intake),
+        ],
+    };
+};
+
+/** What the consequence rules have in common. */
+export const LIMITATIONS = [
+    "One path is shown for each finding and sink: the one that is surest.",
+    "Reusable workflows, scripts and local actions are followed one level.",
+    "Settings of the registry, such as trusted publishers and two-factor rules, are not known.",
+    "Whether the published package contains the changed file is not checked.",
+    "Without the repository's settings (scan --github), environments and branch rules are unknown.",
+];

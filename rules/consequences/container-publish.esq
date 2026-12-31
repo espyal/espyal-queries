@@ -1,0 +1,23 @@
+import type { EsqConsequenceRule } from "espyal/query";
+import { LIMITATIONS, publishing } from "../../lib/chains.esq";
+
+export default {
+    id: "consequences/container-publish",
+    kind: "consequence",
+    name: "Reaches a container image",
+    message: "Code of an outsider can be published as a container image",
+    description:
+        "Follows a finding to the jobs that publish to a container registry: in the attacked job itself, through files or a cache that a publishing job takes in, or through the code of the default branch. Says for each step what was read, what is not known, what stops it, and whether a person has to act.",
+    invariant: "What the project publishes contains only code that the project agreed to.",
+    severity: "high",
+    remediation:
+        "Fix the finding it starts from. Until then, require a reviewer for the environment that publishes, and a review for the default branch.",
+    references: [
+        "https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images",
+        "https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments",
+    ],
+    limitations: LIMITATIONS,
+    tags: ["chain", "supply-chain"],
+    ruleset: ["default", "strict"],
+    ...publishing("container"),
+} satisfies EsqConsequenceRule;

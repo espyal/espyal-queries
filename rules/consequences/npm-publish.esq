@@ -1,0 +1,23 @@
+import type { EsqConsequenceRule } from "espyal/query";
+import { LIMITATIONS, publishing } from "../../lib/chains.esq";
+
+export default {
+    id: "consequences/npm-publish",
+    kind: "consequence",
+    name: "Reaches a package on npm",
+    message: "Code of an outsider can be published as a package on npm",
+    description:
+        "Follows a finding to the jobs that publish to npm: in the attacked job itself, through files or a cache that a publishing job takes in, or through the code of the default branch. Says for each step what was read, what is not known, what stops it, and whether a person has to act.",
+    invariant: "What the project publishes contains only code that the project agreed to.",
+    severity: "critical",
+    remediation:
+        "Fix the finding it starts from. Until then, require a reviewer for the environment that publishes, and a review for the default branch.",
+    references: [
+        "https://docs.npmjs.com/trusted-publishers",
+        "https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments",
+    ],
+    limitations: LIMITATIONS,
+    tags: ["chain", "supply-chain"],
+    ruleset: ["default", "strict"],
+    ...publishing("npm"),
+} satisfies EsqConsequenceRule;
