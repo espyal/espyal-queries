@@ -1,0 +1,7 @@
+repos:
+  - repo: local
+    hooks:
+      - id: gen
+        name: gen
+        language: system
+        entry: ./tools/gen.sh

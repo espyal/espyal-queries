@@ -1,7 +1,7 @@
 // Validate the pack, compile every query, then run each rule on its test repositories: tests/<rule-id>/pos-<case>/
 // must be reported, neg-<case>/ must not (a neg-<case> named like a pos-<case> is that case's patched control, and every
 // rule needs one). Optional <case>.expect.json: the exact findings, as sorted "file:line" strings ("file:line
-// [suppressed]" for a finding a barrier suppresses). `npm test -- <rule-id>` runs one rule.
+// [suppressed]" for a finding a barrier suppresses). `npm test -- <rule-id>...` runs only these rules.
 import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,16 +21,16 @@ for (const e of await checkCypher(scratch.db, pack.rules)) {
 await scratch.db.close();
 rmSync(empty, { recursive: true });
 
-const only = process.argv[2];
-if (only && !pack.rules.some((r) => r.id === only)) {
-    console.error(`unknown rule: ${only}`);
+const only = process.argv.slice(2);
+for (const id of only.filter((id) => !pack.rules.some((r) => r.id === id))) {
+    console.error(`unknown rule: ${id}`);
     failed++;
 }
 let ran = 0;
 let casesRun = 0;
 const where = (f) => `${f.location.file}:${f.location.startLine}${f.suppression ? " [suppressed]" : ""}`;
 for (const rule of pack.rules) {
-    if (only && rule.id !== only) continue;
+    if (only.length && !only.includes(rule.id)) continue;
     ran++;
     const dir = join(root, "tests", rule.id);
     const cases = existsSync(dir)

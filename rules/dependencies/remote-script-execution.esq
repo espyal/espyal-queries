@@ -3,9 +3,8 @@ import { FETCH, programIn } from "../../lib/catalogs.esq";
 
 // A file a fetcher wrote and a later command of the same file runs: curl(1) -o/--output FILE, -O/--remote-name
 // (the URL's basename); wget(1) -O/--output-document FILE, else the URL's basename; flags may be bundled (-fsSLo
-// FILE, -qO FILE); or the fetcher's standard output redirected to the file (> FILE, >> FILE). shortcut: curl/wget
-// file writes are not in the graph, so the download is matched by the argument text to the CALLS_SCRIPT target;
-// upgrade when fetchers get a FileWrite.
+// FILE, -qO FILE); or the fetcher's standard output redirected to the file (> FILE, >> FILE). The graph has a FileWrite
+// for -o FILE and -O FILE only, so the other forms are matched by the argument text to the CALLS_SCRIPT target.
 const OUT_FLAGS = ["-o", "--output", "-O", "--output-document"];
 const p = "regexp_replace(t.name, '^\\\\./', '')";
 const arg = (prefix: string) => [
@@ -45,6 +44,12 @@ MATCH (f:Node {type: 'FileWrite'}), (rv:Node {type: 'RunnerVariable', name: 'GIT
   AND NOT EXISTS { MATCH (v:Node {type: 'ShellCommand'}) WHERE v.file = sc.file AND v.startOffset > c.endOffset AND v.endOffset < f.startOffset AND ${INTEGRITY} }
 RETURN DISTINCT f.id AS id, 'downloaded tool on PATH' AS kind`;
 
+// An image build runs in its own container, without the job's secrets and token: not what this rule is about. A target's
+// location is its definition (FROM), so the file decides: every target in it that is known is part of an image build.
+const targetIn = (which: string) =>
+    `EXISTS { MATCH (b:Node {type: 'BuildTarget'}) WHERE b.file = c.file AND ${which} b.props CONTAINS '"isolated":true' }`;
+const NOT_IN_IMAGE = `(NOT ${targetIn("")} OR ${targetIn("NOT")})`;
+
 export default {
     id: "dependencies/remote-script-execution",
     kind: "flow",
@@ -56,14 +61,15 @@ export default {
     severity: "high",
     cwe: ["CWE-494", "CWE-829"],
     taxonomy: ["T-DEP-02"],
-    context: "Bash run: steps and repository shell scripts, any trigger.",
+    context:
+        "Bash run: steps, repository shell scripts and the commands that package scripts, makefiles and hooks define, any trigger.",
     requires: {
         nodeTypes: ["ShellCommand", "StandardStream", "UnresolvedReference"],
         relationships: ["DECLARES", "FLOWS_TO", "CALLS_SCRIPT"],
     },
     sources: {
         cypher: [
-            `MATCH (c:Node {type: 'ShellCommand'})-[:DECLARES]->(o:Node {type: 'StandardStream', name: 'stdout'}) WHERE ${programIn("c", FETCH)} RETURN o.id AS id, c.name AS kind`,
+            `MATCH (c:Node {type: 'ShellCommand'})-[:DECLARES]->(o:Node {type: 'StandardStream', name: 'stdout'}) WHERE ${programIn("c", FETCH)} AND ${NOT_IN_IMAGE} RETURN o.id AS id, c.name AS kind`,
             `${downloadedThenRun} RETURN DISTINCT x.id AS id, 'downloaded file' AS kind`,
             installedOnPath,
         ],
@@ -87,6 +93,7 @@ export default {
     ],
     accept: "possible",
     limitations: [
+        "Commands of an image build (RUN in a Dockerfile) are left out: they run in a container without the job's secrets.",
         "Fetchers in other languages (Python, JavaScript, PowerShell), setup actions that download tools, and version inputs such as latest are not seen.",
         "A file saved by curl or wget (-o/-O, --remote-name, wget's default name, a stdout redirection) is matched to the command that runs it by its path text, earlier in the same file; downloads in another file, through a variable path, a URL with a query string, or tee, are missed.",
         "sudo bash, xargs and other wrappers that run a shell are not followed.",

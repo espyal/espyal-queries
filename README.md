@@ -23,7 +23,8 @@ one on `main`, and downloads the pack again when `main` has a higher version. If
 newer Espyal, the downloaded pack stays in use.
 
 To use a pack you choose, such as a checkout at a fixed version, pass `--queries <dir>` or set `ESPYAL_QUERIES=<dir>`.
-Nothing is downloaded then. This is also how to use the pack with espyal 0.2.0:
+Nothing is downloaded then. This is also how to use an older espyal, which needs the pack of its graph schema (before
+espyal 0.5.0: v0.4.0):
 
 ```bash
 git clone --branch v0.4.0 https://github.com/espyal/espyal-queries.git   # no npm install needed to use it
@@ -37,7 +38,7 @@ Espyal refuses a pack inside the repository it scans.
 `package.json` declares what the pack needs:
 
 ```json
-"espyal": { "queryApi": 1, "graphSchema": [7] }
+"espyal": { "queryApi": 1, "graphSchema": [8] }
 ```
 
 Espyal refuses to run a pack whose `queryApi` differs from its own or whose `graphSchema` list lacks the graph's schema

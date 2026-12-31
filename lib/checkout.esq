@@ -8,7 +8,7 @@ import type { EsqSelector } from "espyal/query";
 import { str, strs } from "./cypher.esq";
 import { approvalGates, dispatchApproval, inside, usesValue } from "./contexts.esq";
 import { GH_SCALAR, ghTyped } from "./sources.esq";
-import { programIn, WSEXEC } from "./catalogs.esq";
+import { runsRepositoryCode } from "./catalogs.esq";
 
 /** Cypher condition: `ShellCommand` `x` runs in or from destination `dest` (a Cypher string, `'.'` = the workspace
  * root) by its `cd` working directory or its script path. */
@@ -37,7 +37,7 @@ const copiedBefore = (after: string, j: string) =>
 export const execRows = (after: string, j: string, dest: string, carry: string): string => {
     const keep = carry.split(/,\s*/).includes(after) ? carry : `${carry}, ${after}`;
     return `MATCH (x:Node) WHERE x.type IN ['ShellCommand', 'Scalar'] AND x.file = ${j}.file AND x.startOffset > ${after}.endOffset AND x.endOffset <= ${j}.endOffset
-WITH ${keep}, x, x.startOffset > ${after}.endOffset AND x.type = 'ShellCommand' AND (${programIn("x", WSEXEC)} OR regexp_matches(x.props, '"kind":"(script|interpreter|source)".*"path":')) AS runs, ${under0("x", dest)} AS here
+WITH ${keep}, x, x.startOffset > ${after}.endOffset AND x.type = 'ShellCommand' AND (${runsRepositoryCode("x")} OR regexp_matches(x.props, '"kind":"(script|interpreter|source)".*"path":')) AS runs, ${under0("x", dest)} AS here
 WITH ${keep}, x, runs, here, x.startOffset > ${after}.endOffset AND x.type = 'Scalar' AND x.value STARTS WITH './' AND (${dest} = '.' OR x.value STARTS WITH concat('./', ${dest}, '/')) AS local
 WITH ${keep}, x, runs, here, local, split_part(split_part(x.props, '"path":"', 2), '"', 1) AS xpath
 WITH ${keep}, x, runs, here, local, xpath, list_to_string('/', list_slice(string_split(xpath, '/'), 1, size(string_split(xpath, '/')) - 1)) AS xdir
@@ -46,16 +46,16 @@ WHERE (runs AND here AND NOT (${dest} = '.' AND ${copiedBefore(after, j)})) OR (
 
 // A command that runs repository code: a C-WSEXEC program, or a script, interpreter or `source` command running a file.
 const runsCode = (x: string) =>
-    `(${programIn(x, WSEXEC)} OR regexp_matches(${x}.props, '"kind":"(script|interpreter|source)".*"path":'))`;
+    `(${runsRepositoryCode(x)} OR regexp_matches(${x}.props, '"kind":"(script|interpreter|source)".*"path":'))`;
 
 /** Clauses binding `x` to a K-EXEC-WS inside a file that job `j` runs from its own file after node `site` (one call
- * level): a repository shell script a later command runs (CALLS_SCRIPT), or a local composite action a later step
- * calls. `x` runs in or from `dest` by its own cd or path, or the call passes `dest` as an argument word and `x` runs
+ * level): a repository shell script a later command runs (CALLS_SCRIPT), a configuration file that defines what it runs
+ * (CONFIGURED_BY), or a local composite action a later step calls. `x` runs in or from `dest` by its own cd or path, or the call passes `dest` as an argument word and `x` runs
  * in a computed directory (`bash check.sh pr` running `make -C "$1"` or after `cd "$1"`). `carry`: the variables to keep. */
 export const calledRows = (site: string, j: string, dest: string, carry: string): string => {
     const keep = carry.split(/,\s*/).includes(site) ? carry : `${carry}, ${site}`;
     return `MATCH (cs:Node) WHERE cs.type IN ['ShellCommand', 'Step'] AND cs.file = ${j}.file AND cs.startOffset > ${site}.endOffset AND cs.endOffset <= ${j}.endOffset
-WITH ${keep}, cs MATCH (cs)-[:CALLS_SCRIPT|CALLS_ACTION]->(cf:Node) WHERE cf.type IN ['File', 'Action']
+WITH ${keep}, cs MATCH (cs)-[:CALLS_SCRIPT|CALLS_ACTION|CONFIGURED_BY]->(cf:Node) WHERE cf.type IN ['File', 'Action']
 WITH ${keep}, cs, CASE WHEN cf.type = 'File' THEN cf.name ELSE cf.file END AS ff
 MATCH (x:Node {type: 'ShellCommand'}) WHERE x.file = ff AND ${runsCode("x")}
   AND (${under0("x", dest)} OR (cs.type = 'ShellCommand' AND (cs.props CONTAINS concat('"', ${dest}, '"') OR cs.props CONTAINS concat('"./', ${dest}, '"')) AND (x.props CONTAINS '"cwd":"unknown"' OR regexp_matches(x.props, '"(-C|--directory|--prefix|--cwd)",null'))))`;
@@ -94,7 +94,7 @@ WITH c, j WHERE ${TREE_CHANGE}`;
 /** FETCH for a command in a file that job `j` runs from its own file (one level, as calledRows): `cs` the call (a
  * command running the repository script, or the step calling the local composite action). */
 const FETCH_CALLED = `${FETCH_COMMAND}
-MATCH (cs:Node)-[:CALLS_SCRIPT|CALLS_ACTION]->(cf:Node) WHERE (cf.type = 'File' AND cf.name = c.file) OR (cf.type = 'Action' AND cf.file = c.file)
+MATCH (cs:Node)-[:CALLS_SCRIPT|CALLS_ACTION|CONFIGURED_BY]->(cf:Node) WHERE (cf.type = 'File' AND cf.name = c.file) OR (cf.type = 'Action' AND cf.file = c.file)
 WITH DISTINCT c, cs MATCH (j:Node {type: 'Job'}) WHERE ${inside("cs", "j")}
 WITH c, j, cs WHERE ${TREE_CHANGE}`;
 /** Clauses binding `x` to a later command of `after`'s own file (a called script or action) that runs repository code
@@ -214,7 +214,7 @@ export const eventGate = (events: string[]): string => {
     const ok = (t: string) =>
         `${t}.name IN ${strs(events)} AND (NOT regexp_matches(sname, ${str(nameRe(SEL.flatMap((f) => f.names)))}) OR ${SEL.map((f) => `(regexp_matches(sname, ${str(nameRe(f.names))}) AND ${t}.name IN ${strs(f.events)})`).join(" OR ")})`;
     const decides = (w: string) =>
-        `(${w}.file = s.file OR (NOT EXISTS { MATCH (sw:Node {type: 'Workflow'}) WHERE sw.file = s.file } AND (EXISTS { MATCH (${w})-[:HAS_JOB]->(:Node)-[:HAS_STEP]->(:Node)-[:CALLS_ACTION]->(la:Node {type: 'Action'}) WHERE la.file = s.file } OR EXISTS { MATCH (lc:Node {type: 'ShellCommand'})-[:CALLS_SCRIPT]->(lf:Node {type: 'File'}) WHERE lf.name = s.file AND lc.file = ${w}.file })))`;
+        `(${w}.file = s.file OR (NOT EXISTS { MATCH (sw:Node {type: 'Workflow'}) WHERE sw.file = s.file } AND (EXISTS { MATCH (${w})-[:HAS_JOB]->(:Node)-[:HAS_STEP]->(:Node)-[:CALLS_ACTION]->(la:Node {type: 'Action'}) WHERE la.file = s.file } OR EXISTS { MATCH (lc:Node {type: 'ShellCommand'})-[:CALLS_SCRIPT|CONFIGURED_BY]->(lf:Node {type: 'File'}) WHERE lf.name = s.file AND lc.file = ${w}.file })))`;
     // The name is bound before the subqueries: LadybugDB reads an outer node's null property as no value inside EXISTS.
     return `MATCH (src:Node {id: $source}), (s:Node {id: $sink})
 WITH s, coalesce(src.name, '') AS sname

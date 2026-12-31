@@ -1,0 +1,2 @@
+announce title:
+    echo {{version}}

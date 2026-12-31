@@ -1,0 +1,2 @@
+announce:
+	./notify.sh "$(TITLE)"

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0
+
+Needs espyal 0.5.0 (graph schema 8). Older engines refuse this pack, and espyal 0.5.0 refuses older packs: upgrade both.
+
+- Rules see the commands that package scripts, makefiles, task runners, hooks and similar configuration define.
+- Untrusted checkout: the engine now says which commands run code or configuration of the repository, instead of a list of
+  tool names here. New findings for `task`, `just`, `hatch`, `pre-commit install-hooks` and for linters and test runners
+  whose configuration is code. `npm ci --ignore-scripts` is no longer reported.
+- `artifacts/untrusted-artifact-published` and `permissions/excessive-permissions` look into configured scripts.
+- `dependencies/remote-script-execution` leaves out the commands of image builds.
+- New rule `injection/tool-variable`: untrusted text that make, just or a similar tool writes into a command before the
+  shell parses it.
+- New rule `dependencies/unpinned-hook` (strict): a pre-commit hook of another repository whose `rev` is not a commit.
+- `npm test -- <rule-id>...` takes several rules.
+
 ## 0.4.2
 
 - `red: true` on 20 rules whose violation can lead to a compromise that reaches others (Espyal Red). No rule reports

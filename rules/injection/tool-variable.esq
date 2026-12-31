@@ -1,0 +1,55 @@
+import type { EsqFlowRule, EsqSelector } from "espyal/query";
+import { untrustedInputs } from "../../lib/sources.esq";
+import { node } from "../../lib/cypher.esq";
+import { INJECTION_UNKNOWNS } from "../../lib/sinks.esq";
+import { textBarriers } from "../../lib/barriers.esq";
+import { guards } from "../../lib/interceptors.esq";
+import { xEventGate, xUnprivilegedOnly, xBenignMember } from "../../lib/exclusions.esq";
+
+// A variable or parameter a development tool puts into the text of a command (make $(NAME), just {{name}}, a Taskfile's
+// {{.NAME}}) before a shell parses it. The Interpolation is the substitution.
+const toolText: EsqSelector = {
+    cypher: `MATCH (v:Node)-[:FLOWS_TO]->${node("n", "Interpolation")} WHERE v.type IN ['ShellParameter', 'EnvironmentEntry'] RETURN DISTINCT n.id AS id`,
+};
+
+export default {
+    id: "injection/tool-variable",
+    kind: "flow",
+    name: "Untrusted input expanded into a command by a build tool",
+    message:
+        "An attacker-controlled value is substituted into this command's text by the tool that runs it, before a shell parses it",
+    description:
+        'An event field an attacker controls (an issue or pull request title, a comment body, a branch name, …) is passed to a development tool as a variable or argument, or through the environment, and the repository\'s configuration expands it inside a command: make deploy TITLE="$TITLE" with $(TITLE) in the recipe, just greet "$TITLE" with {{name}}. The quotes in the workflow do not help: the tool writes the value into the command line as text, and the shell it starts then runs it as code.',
+    invariant: "Attacker-controlled data never becomes part of the code a privileged run executes.",
+    severity: "high",
+    cwe: ["CWE-78", "CWE-94"],
+    taxonomy: ["T-INJ-01"],
+    context:
+        "Workflows triggered by an event that supplies the value to a privileged run, with a run: command whose tool configuration (Makefile, justfile, Taskfile, …) is in the repository.",
+    requires: {
+        nodeTypes: ["ContextProperty", "Interpolation", "BuildTarget", "Workflow", "Trigger"],
+        relationships: ["FLOWS_TO", "RESOLVES_TO", "HAS_TRIGGER"],
+    },
+    sources: untrustedInputs,
+    sinks: toolText,
+    barriers: textBarriers,
+    interceptors: guards,
+    exclusions: [xEventGate, xUnprivilegedOnly, xBenignMember],
+    unknowns: [...INJECTION_UNKNOWNS],
+    accept: "possible",
+    limitations: [
+        "Functions of the tool that quote or change the value (make's $(shell …), just's quote(), template filters) are not evaluated: their result is an unknown value, which is not reported.",
+        "Computed target names, pattern rules and remote configuration are not resolved.",
+    ],
+    remediation:
+        'Read the value from the environment inside the command, quoted: "$$TITLE" in a make recipe, "$TITLE" in a justfile or Taskfile, instead of the tool\'s own variable.',
+    references: [
+        "https://www.gnu.org/software/make/manual/html_node/Variables-in-Recipes.html",
+        "https://just.systems/man/en/",
+        "https://docs.github.com/en/actions/concepts/security/script-injections",
+        "https://cwe.mitre.org/data/definitions/78.html",
+    ],
+    tags: ["injection", "shell"],
+    ruleset: ["default", "strict"],
+    red: true,
+} satisfies EsqFlowRule;

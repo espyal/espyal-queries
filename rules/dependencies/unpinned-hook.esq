@@ -1,0 +1,42 @@
+import type { EsqGraphRule } from "espyal/query";
+import { FULL_SHA } from "../../lib/catalogs.esq";
+import { node } from "../../lib/cypher.esq";
+
+const part = (key: string) => `split_part(split_part(e.props, '"${key}":"', 2), '"', 1)`;
+
+export default {
+    id: "dependencies/unpinned-hook",
+    kind: "graph",
+    name: "pre-commit hook of another repository referenced by a mutable rev",
+    message: "This hook runs in a workflow and its repository's rev is not a full commit SHA",
+    description:
+        "A workflow runs pre-commit (or prek), and the configuration takes this hook from another repository by a tag or branch. Whoever controls that repository can move the tag, and the workflow then runs the new code with the job's files, secrets and token.",
+    invariant: "Every third-party component a workflow runs is identified immutably.",
+    severity: "low",
+    cwe: ["CWE-829", "CWE-494"],
+    taxonomy: ["T-DEP-01"],
+    context: "Hooks that a command of a workflow, action or script reaches. One finding per hook repository and rev.",
+    requires: {
+        nodeTypes: ["ShellCommand", "Hook", "ExternalReference"],
+        relationships: ["RESOLVES_TO", "REFERS_TO"],
+    },
+    match: {
+        cypher: `MATCH ${node("c", "ShellCommand")}-[:RESOLVES_TO]->${node("h", "Hook")}
+WITH DISTINCT h MATCH (h)-[:REFERS_TO]->${node("e", "ExternalReference")} WHERE e.props CONTAINS '"kind":"hook"'
+WITH h, ${part("repository")} AS repository, ${part("ref")} AS ref WHERE NOT ref =~ '${FULL_SHA}'
+WITH h.file AS file, repository, ref, min(concat(lpad(string(h.startOffset), 10, '0'), h.id)) AS first
+RETURN substring(first, 11, 200) AS id, concat(repository, '@', ref) AS kind`,
+    },
+    limitations: [
+        "pre-commit reads a moved tag only where its environment is not cached: a cached environment keeps the old code.",
+        "What the hook itself runs is not analysed: it is code of another repository.",
+    ],
+    remediation:
+        "Freeze the revisions: pre-commit autoupdate --freeze writes full commit SHAs with the tag as a comment.",
+    references: [
+        "https://pre-commit.com/#pre-commit-autoupdate",
+        "https://pre-commit.com/#using-the-latest-version-for-a-repository",
+    ],
+    tags: ["supply-chain", "pinning"],
+    ruleset: ["strict"],
+} satisfies EsqGraphRule;

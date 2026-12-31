@@ -350,7 +350,7 @@ const anyEvent = (f: Field) => [...f.privileged, ...f.unprivileged];
 /** Workflows that decide the events of a finding (variable `w`): those whose file holds a node of the witness path
  * (the source was read there), or that invoke the sink's local action, reusable workflow or script directly. A
  * finding with none (a definition reached only from outside the repository) is never gated. */
-const deciding = `(${onPath("p.file = w.file")} OR EXISTS { MATCH (c:Node)-[:CALLS_ACTION|CALLS_WORKFLOW]->(d:Node), (s:Node {id: $sink}) WHERE c.file = w.file AND d.file = s.file } OR EXISTS { MATCH ${node("c", "ShellCommand")}-[:CALLS_SCRIPT]->(f:Node), (s:Node {id: $sink}) WHERE c.file = w.file AND f.name = s.file })`;
+const deciding = `(${onPath("p.file = w.file")} OR EXISTS { MATCH (c:Node)-[:CALLS_ACTION|CALLS_WORKFLOW]->(d:Node), (s:Node {id: $sink}) WHERE c.file = w.file AND d.file = s.file } OR EXISTS { MATCH ${node("c", "ShellCommand")}-[:CALLS_SCRIPT|CONFIGURED_BY]->(f:Node), (s:Node {id: $sink}) WHERE c.file = w.file AND f.name = s.file })`;
 
 /** The condition (over `src`, `k`) that the source has a key, some deciding workflow exists, `extra` holds, and no
  * deciding workflow has a trigger that supplies the key under `which` (or `workflow_call`, whose caller decides). */

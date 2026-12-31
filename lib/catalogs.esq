@@ -86,111 +86,26 @@ export const program = (v: string, p: Program): string => {
 export const programIn = (v: string, ps: readonly Program[]): string =>
     `(${ps.map((p) => program(v, p)).join(" OR ")})`;
 
-const NPM =
-    "npm lifecycle scripts run on install (https://docs.npmjs.com/cli/using-npm/scripts); GitHub Security Lab Part 1 (`npm install`, build of PR code)";
-const PEP517 = "PEP 517: the build backend runs the project's build code (https://peps.python.org/pep-0517/)";
-const NODE_ARGS = ["install", "i", "ci", "add", "test", "t", "run", "run-script", "start", "exec", "rebuild"];
-const PIP_LOCAL = [".", "-e", "--editable", "-r", "--requirement"];
-
-/** C-WSEXEC: programs that run repository-defined code from the working directory. */
-export const WSEXEC: Program[] = [
-    { names: ["npm", "pnpm"], first: NODE_ARGS, basis: NPM },
-    { names: ["yarn"], first: NODE_ARGS, bare: true, basis: NPM },
-    {
-        names: ["npx", "bunx"],
-        basis: "npx/bunx run a package's bin, local first (https://docs.npmjs.com/cli/commands/npx)",
-    },
-    {
-        names: ["make"],
-        basis: "Makefile recipes are shell commands (GNU make manual §5, https://www.gnu.org/software/make/manual/make.html#Recipes)",
-    },
-    {
-        names: ["cmake"],
-        prefix: ["--build"],
-        basis: "CMake runs the project's build rules (https://cmake.org/cmake/help/latest/manual/cmake.1.html#build-a-project)",
-    },
-    {
-        names: ["mvn"],
-        basis: "Maven lifecycle plugins configured by the project's pom.xml (https://maven.apache.org/guides/introduction/introduction-to-the-lifecycle.html)",
-    },
-    {
-        names: ["gradle"],
-        basis: "Gradle build scripts are code (https://docs.gradle.org/current/userguide/writing_build_scripts.html)",
-    },
-    { names: ["pip", "pip3"], prefix: ["install"], anyArg: PIP_LOCAL, basis: PEP517 },
-    { names: ["python", "python3"], prefix: ["-m", "pip", "install"], anyArg: PIP_LOCAL, basis: PEP517 },
-    { names: ["python", "python3"], prefix: ["setup.py"], basis: PEP517 },
-    {
-        names: ["poetry", "pipenv"],
-        first: ["install", "run"],
-        basis: `${PEP517}; https://python-poetry.org/docs/cli/#install; https://pipenv.pypa.io/en/latest/commands.html`,
-    },
-    {
-        names: ["tox", "nox"],
-        basis: "tox.ini / noxfile.py define the commands (https://tox.wiki/en/latest/config.html, https://nox.thea.codes/en/stable/config.html)",
-    },
-    {
-        names: ["pytest"],
-        basis: "pytest imports conftest.py (https://docs.pytest.org/en/stable/reference/fixtures.html)",
-    },
+/** C-WSEXEC: programs that run repository-defined code from the working directory. The engine's command models know
+ * most of them (package managers, make, test runners, linters, container builds …) and give the command the effect
+ * `runs-configuration`; these are the others. */
+const WSEXEC: Program[] = [
     {
         names: ["python", "python3"],
-        prefix: ["-m", "pytest"],
-        basis: "pytest imports conftest.py (https://docs.pytest.org/en/stable/reference/fixtures.html)",
-    },
-    {
-        names: ["cargo"],
-        first: ["build", "test", "run", "bench", "check", "clippy", "doc"],
-        basis: "Cargo build scripts run before a package is compiled, for any command that compiles it (https://doc.rust-lang.org/cargo/reference/build-scripts.html); cargo bench builds and runs benchmarks (https://doc.rust-lang.org/cargo/commands/cargo-bench.html)",
+        prefix: ["setup.py"],
+        basis: "PEP 517: the build backend runs the project's build code (https://peps.python.org/pep-0517/)",
     },
     {
         names: ["cargo"],
         prefix: ["install", "--path"],
         basis: "Cargo build scripts (https://doc.rust-lang.org/cargo/reference/build-scripts.html)",
     },
-    {
-        names: ["go"],
-        first: ["generate", "test", "run"],
-        basis: "go generate runs directives; go test/run build and run the module (https://pkg.go.dev/cmd/go)",
-    },
-    {
-        names: ["bundle"],
-        first: ["install", "exec"],
-        basis: "Bundler evaluates the Gemfile as Ruby (https://bundler.io/man/gemfile.5.html)",
-    },
-    { names: ["rake"], basis: "Rakefiles are Ruby (https://ruby.github.io/rake/)" },
-    {
-        names: ["composer"],
-        first: ["install", "update", "run-script"],
-        basis: "Composer scripts (https://getcomposer.org/doc/articles/scripts.md)",
-    },
-    {
-        names: ["dotnet"],
-        first: ["build", "test", "run", "restore"],
-        basis: "MSBuild targets in project files run commands (https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-targets)",
-    },
-    {
-        names: ["bazel", "bazelisk"],
-        basis: "Bazel rules and repository rules run project code (https://bazel.build/extending/rules)",
-    },
-    {
-        names: ["pre-commit"],
-        first: ["run"],
-        basis: "repository-local hooks (https://pre-commit.com/#repository-local-hooks)",
-    },
-    {
-        names: ["docker"],
-        first: ["build"],
-        basis: "Dockerfile RUN instructions (https://docs.docker.com/reference/dockerfile/#run)",
-        uncertainty: "container",
-    },
-    {
-        names: ["docker"],
-        prefix: ["buildx", "build"],
-        basis: "Dockerfile RUN instructions (https://docs.docker.com/reference/dockerfile/#run)",
-        uncertainty: "container",
-    },
 ];
+/** Cypher test: the `ShellCommand` `v` has an effect the engine's command models gave it. */
+export const effect = (v: string, name: string): string => `${v}.props CONTAINS ${lit(`"${name}"`)}`;
+/** Cypher test: the `ShellCommand` `v` is a C-WSEXEC. */
+export const runsRepositoryCode = (v: string): string =>
+    `(${effect(v, "runs-configuration")} OR ${programIn(v, WSEXEC)})`;
 
 /** C-FETCH: network fetchers whose stdout is remote content (man pages curl(1), wget(1), gh-api(1),
  * gh-release-download(1)). wget only with `-O -` / `-qO-`. */
@@ -447,9 +362,8 @@ export const SCOPE_USE: { rest: string[]; gh: string[]; scopes: string[] }[] = [
 
 // ---- Publishing ----------------------------------------------------------------------------------------------------
 
-/** C-PUBLISH: actions and commands that publish files to a package registry or a release with the job's credentials
- * (each action's README; twine(1) `upload`, npm-publish(1), pnpm/yarn `publish`, gh-release(1) `create`/`upload`,
- * `cargo publish`, `gem push`, `uv publish`, `poetry publish`, `flit publish`). */
+/** C-PUBLISH: actions that publish files to a package registry or a release with the job's credentials (each action's
+ * README). */
 export const PUBLISH_ACTIONS = [
     "pypa/gh-action-pypi-publish",
     "softprops/action-gh-release",
@@ -457,33 +371,7 @@ export const PUBLISH_ACTIONS = [
     "svenstaro/upload-release-action",
     "js-devtools/npm-publish",
 ];
-export const PUBLISH: Program[] = [
-    {
-        names: ["twine"],
-        first: ["upload"],
-        basis: "twine upload (https://twine.readthedocs.io/en/stable/#twine-upload)",
-    },
-    {
-        names: ["npm", "pnpm", "yarn"],
-        first: ["publish"],
-        basis: "npm publish (https://docs.npmjs.com/cli/commands/npm-publish)",
-    },
-    { names: ["yarn"], prefix: ["npm", "publish"], basis: "yarn npm publish (https://yarnpkg.com/cli/npm/publish)" },
-    {
-        names: ["gh"],
-        prefix: ["release"],
-        first: ["create", "upload"],
-        basis: "gh release create/upload with asset files (https://cli.github.com/manual/gh_release_upload)",
-    },
-    {
-        names: ["cargo"],
-        first: ["publish"],
-        basis: "cargo publish (https://doc.rust-lang.org/cargo/commands/cargo-publish.html)",
-    },
-    { names: ["gem"], first: ["push"], basis: "gem push (https://guides.rubygems.org/command-reference/#gem-push)" },
-    {
-        names: ["uv", "poetry", "flit"],
-        first: ["publish"],
-        basis: "uv publish (https://docs.astral.sh/uv/guides/package/#publishing-your-package), poetry publish, flit publish",
-    },
-];
+/** Cypher test: the `ShellCommand` `v` publishes files: a package registry or a release, as the engine's command models
+ * say (twine upload, npm publish, gh release create/upload, cargo publish, goreleaser, …). */
+export const publishes = (v: string): string =>
+    `(${effect(v, "publishes")} OR (${effect(v, "writes-release")} AND regexp_matches(${v}.props, '"args":\\\\["release","(create|upload)"')))`;

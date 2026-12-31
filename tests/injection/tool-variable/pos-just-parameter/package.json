@@ -1,0 +1,5 @@
+{
+    "scripts": {
+        "announce": "just announce \"$TITLE\""
+    }
+}

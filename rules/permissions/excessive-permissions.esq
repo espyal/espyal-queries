@@ -1,7 +1,7 @@
 import type { EsqGraphRule } from "espyal/query";
 import { node, str, strs } from "../../lib/cypher.esq";
 import { inside } from "../../lib/contexts.esq";
-import { NO_WRITE_ACTIONS, PUBLISH, SCOPE_USE, WSEXEC, programIn } from "../../lib/catalogs.esq";
+import { effect, NO_WRITE_ACTIONS, publishes, runsRepositoryCode, SCOPE_USE } from "../../lib/catalogs.esq";
 
 const ALL_REST = SCOPE_USE.flatMap((u) => u.rest);
 const ALL_GH = SCOPE_USE.flatMap((u) => u.gh);
@@ -23,9 +23,15 @@ const ghUse = (c: string) =>
         .join(
             " OR "
         )} OR NOT regexp_matches(${c}.props, ${str(`"args":\\["(${[...ALL_GH, "auth", "config", "gist", "help", "version"].join("|")})"`)}))`;
+// A command that may use scope p.name, by its name, its arguments and the effects the engine knows.
+const commandUse = (c: string) =>
+    `((${c}.name = 'gh' AND ${ghUse(c)}) OR (${c}.name = 'git' AND p.name = 'contents' AND regexp_matches(${c}.props, '"args":\\\\["push"')) OR (p.name = 'contents' AND (${effect(c, "writes-repository")} OR ${effect(c, "writes-release")})) OR (p.name = 'packages' AND (${effect(c, "publishes")} OR regexp_matches(${c}.props, '"args":\\\\["(publish|push)"'))) OR (p.name = 'id-token' AND (${c}.name IN ['curl', 'wget'] OR ${publishes(c)} OR ${runsRepositoryCode(c)})) OR regexp_matches(${c}.props, '"kind":"(script|interpreter|source|dynamic)"'))`;
+// A command whose configuration defines what it runs uses what these commands use (one level; a further level counts as
+// any scope).
 const used = `(EXISTS { MATCH (j)-[:HAS_STEP]->(:Node)-[:EXECUTES]->(usc:Node {type: 'Script'}) WHERE NOT EXISTS { MATCH (usc)-[:EXECUTES]->(:Node {type: 'ShellProcess'}) } }
   OR EXISTS { MATCH (j)-[:HAS_STEP]->(st:Node)-[:CALLS_ACTION]->(x:Node) WHERE NOT (x.type = 'ExternalReference' AND (split_part(lower(x.name), '@', 1) IN ${strs(NO_WRITE_ACTIONS)} OR (lower(x.name) STARTS WITH 'actions/github-script@' AND EXISTS { MATCH (js:Node) WHERE ${inside("js", "st")} AND js.language = 'javascript' } AND NOT EXISTS { MATCH (n:Node)-[:CALLS]->(api:Node) WHERE ${inside("n", "st")} AND api.name IS NOT NULL AND ${restUse("api")} }))) }
-  OR EXISTS { MATCH ${node("c", "ShellCommand")} WHERE ${inside("c", "j")} AND ((c.name = 'gh' AND ${ghUse("c")}) OR (c.name = 'git' AND p.name = 'contents' AND regexp_matches(c.props, '"args":\\\\["push"')) OR (p.name = 'packages' AND regexp_matches(c.props, '"args":\\\\["(publish|push)"')) OR (p.name = 'id-token' AND (c.name IN ['curl', 'wget'] OR ${programIn("c", [...PUBLISH, ...WSEXEC])})) OR regexp_matches(c.props, '"kind":"(script|interpreter|source|dynamic)"')) })`;
+  OR EXISTS { MATCH ${node("c", "ShellCommand")} WHERE ${inside("c", "j")} AND ${commandUse("c")} }
+  OR EXISTS { MATCH ${node("c", "ShellCommand")}-[:RESOLVES_TO]->(:Node)-[:EXECUTES]->(:Node)-[:CONTAINS]->${node("t", "ShellCommand")} WHERE ${inside("c", "j")} AND (${commandUse("t")} OR EXISTS { MATCH (t)-[:RESOLVES_TO]->(:Node) }) })`;
 
 export default {
     id: "permissions/excessive-permissions",
