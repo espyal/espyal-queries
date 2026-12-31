@@ -1,6 +1,6 @@
 {
     "name": "espyal-queries",
-    "version": "0.5.0",
+    "version": "0.6.0",
     "private": true,
     "description": "Security queries (.esq) for the Espyal CI/CD static analysis engine",
     "type": "module",
@@ -15,7 +15,7 @@
     "espyal": {
         "queryApi": 1,
         "graphSchema": [
-            8
+            9
         ]
     },
     "files": [

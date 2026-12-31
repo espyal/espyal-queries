@@ -1,5 +1,6 @@
 import type { EsqGraphRule } from "espyal/query";
 import { inTransitiveFile, unpinnedUse } from "../../lib/policy.esq";
+import { shaPinningRequired } from "../../lib/settings.esq";
 
 export default {
     id: "dependencies/unpinned-transitive-action",
@@ -19,6 +20,7 @@ export default {
         relationships: ["CALLS_ACTION", "CALLS_WORKFLOW", "HAS_STEP", "HAS_JOB", "HAS_TRIGGER"],
     },
     match: { cypher: `${unpinnedUse(false)} AND ${inTransitiveFile("s")} RETURN v.id AS id, v.value AS kind` },
+    interceptors: [shaPinningRequired],
     limitations: ["Dependencies of external actions (their own uses: and downloads) are not visible offline."],
     remediation:
         "Pin every uses: in the local action or called workflow to a full commit SHA (with the tag as a comment).",

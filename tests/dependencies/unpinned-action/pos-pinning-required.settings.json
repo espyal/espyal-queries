@@ -1,0 +1,49 @@
+{
+    "version": 1,
+    "repository": "example-org/example",
+    "githubCom": true,
+    "checkedAt": "2026-12-31T00:00:00.000Z",
+    "visibility": {
+        "value": "public",
+        "source": "api"
+    },
+    "environments": {
+        "value": [],
+        "source": "api"
+    },
+    "workflows": {
+        "value": [],
+        "source": "api"
+    },
+    "eventPolicy": {
+        "value": null,
+        "source": "unknown",
+        "reason": "needs rights on the repository"
+    },
+    "targetRuns": {
+        "value": {
+            "executed": [],
+            "notStarted": []
+        },
+        "source": "api"
+    },
+    "defaultTokenPermissions": {
+        "value": null,
+        "source": "unknown",
+        "reason": "needs rights on the repository"
+    },
+    "actionsCanApprovePullRequests": {
+        "value": null,
+        "source": "unknown",
+        "reason": "needs rights on the repository"
+    },
+    "forkPullRequestApproval": {
+        "value": null,
+        "source": "unknown",
+        "reason": "needs rights on the repository"
+    },
+    "shaPinningRequired": {
+        "value": true,
+        "source": "api"
+    }
+}

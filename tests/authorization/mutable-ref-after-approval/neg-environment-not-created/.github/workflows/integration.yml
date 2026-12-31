@@ -1,0 +1,15 @@
+on: pull_request_target
+jobs:
+  approve:
+    runs-on: ubuntu-latest
+    environment: external-contributors
+    steps:
+      - run: echo approved
+  integration:
+    needs: approve
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+      - run: make integration

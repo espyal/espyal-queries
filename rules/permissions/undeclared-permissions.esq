@@ -2,6 +2,7 @@ import type { EsqGraphRule } from "espyal/query";
 import { node, prop } from "../../lib/cypher.esq";
 import { onlyUnprivileged } from "../../lib/contexts.esq";
 import { unknownDefault } from "../../lib/policy.esq";
+import { tokenDefault } from "../../lib/settings.esq";
 
 export default {
     id: "permissions/undeclared-permissions",
@@ -38,8 +39,9 @@ AND NOT EXISTS { MATCH (cw)-[:HAS_TRIGGER]->(t:Node) WHERE t.name <> 'workflow_c
 AND NOT EXISTS { MATCH (caller:Node)-[:CALLS_WORKFLOW]->(cw) WHERE ${unknownDefault("caller")} }
 RETURN cw.id AS id`,
     ],
+    interceptors: tokenDefault,
     limitations: [
-        "The repository default (read or write) is a repository setting (T-REPO-01) and is not visible.",
+        "The repository default (read or write) is a repository setting: known only in a scan with the repository's settings.",
         "Whether the job needs write access is not inferred.",
         "A reusable workflow is excused only when all its local callers declare permissions; external callers are not visible.",
     ],

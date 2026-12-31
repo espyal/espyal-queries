@@ -5,6 +5,7 @@ import { HOSTED_LABEL } from "../../lib/catalogs.esq";
 import { UP, UU } from "../../lib/sources.esq";
 import { keyValue } from "../../lib/policy.esq";
 import { HEAD_REPO_FIELDS } from "../../lib/barriers.esq";
+import { forkApproval } from "../../lib/settings.esq";
 
 const PUBLIC = [...UU, ...UP];
 // The public workflows and their jobs first, then the runs-on value, filtered after a WITH (F29: planned around the
@@ -63,8 +64,9 @@ export default {
             `${job} AND NOT ${selfHosted} AND ${someLabel((l) => `NOT ${hosted(`${l}.value`)} AND NOT ${matrixHosted(l)} AND NOT ${forkHosted(l)}`)} ${evidence} RETURN v.id AS id, 'label not GitHub-hosted, or an expression' AS kind, 'possible' AS certainty, [j.id] + ts AS evidence`,
         ],
     },
+    interceptors: [forkApproval(triggeredBy("w", UP))],
     limitations: [
-        "Repository visibility, the fork pull request approval policy and runner ephemerality are settings, not visible in the files.",
+        "Repository visibility and runner ephemerality are settings, not visible in the files; the approval policy for fork pull requests is known only in a scan with the repository's settings.",
         "Custom labels can name GitHub larger runners, so labels outside the GitHub-hosted list and runs-on expressions are reported as possible.",
         "A runs-on expression is resolved only for ${{ matrix.<name> }} over literal strategy.matrix values, and for `<same-repository check> && <labels> || '<hosted label>'` (the hosted label for forks and events without that head repository); head.repo.fork tests are not accepted, since a deleted head repository passes them.",
     ],

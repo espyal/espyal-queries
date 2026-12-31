@@ -156,7 +156,12 @@ const cases = [];
 for (const cat of readdirSync(join(root, "tests")).sort())
     for (const slug of readdirSync(join(root, "tests", cat)).sort())
         for (const c of readdirSync(join(root, "tests", cat, slug), { withFileTypes: true }))
-            if (c.isDirectory() && /^(pos|neg)-/.test(c.name)) {
+            // A repository has one set of settings, so cases with their own cannot be merged.
+            if (
+                c.isDirectory() &&
+                /^(pos|neg)-/.test(c.name) &&
+                !existsSync(join(root, "tests", cat, slug, `${c.name}.settings.json`))
+            ) {
                 const dir = join(root, "tests", cat, slug, c.name);
                 cases.push({ name: `${cat}/${slug}/${c.name}`, dir, files: walk(dir).sort() });
             }

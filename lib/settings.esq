@@ -1,0 +1,26 @@
+// What the repository's settings on GitHub say about a finding, when the graph was built with them
+// (`espyal scan --github`). Interceptors: without settings there is no `RepositorySettings` node and no row.
+import { node, prop, str } from "./cypher.esq";
+
+const settings = (key: string, value: string | boolean) =>
+    `${node("rs", "RepositorySettings")} WHERE ${prop("rs", key, value)}`;
+
+/** A job without `permissions:` gets the repository's default, which is read-only here (barrier) or may write. For
+ * findings whose sink is the job. */
+export const tokenDefault: string[] = [
+    `MATCH (j:Node {id: $sink}), ${settings("defaultTokenPermissions", "read")} AND j.type = 'Job' RETURN rs.id AS id, 'setting' AS kind, 'the default token permissions of the repository are read-only' AS text, ${str(
+        "the repository's default gives the token read access to contents and packages only (GitHub Docs, Managing GitHub Actions settings for a repository: setting the permissions of the GITHUB_TOKEN)"
+    )} AS barrier`,
+    `MATCH (j:Node {id: $sink}), ${settings("defaultTokenPermissions", "write")} AND j.type = 'Job' RETURN rs.id AS id, 'setting' AS kind, 'the default token permissions of the repository are read and write' AS text`,
+];
+
+/** GitHub refuses to run a step whose action is not pinned to a full commit SHA. Reusable workflows and Docker images
+ * are not covered by that setting. For findings whose sink is the `uses:` value. */
+export const shaPinningRequired = `MATCH (v:Node {id: $sink}), ${settings("shaPinningRequired", true)} AND NOT v.value STARTS WITH 'docker://'
+AND EXISTS { MATCH (s:Node {type: 'Step'}) WHERE s.file = v.file AND s.startOffset <= v.startOffset AND s.endOffset >= v.endOffset }
+RETURN rs.id AS id, 'setting' AS kind, 'the repository requires actions to be pinned' AS text, 'GitHub does not run a workflow with an action that is not pinned to a full commit SHA in this repository (GitHub Docs, Managing GitHub Actions settings for a repository)' AS barrier`;
+
+/** Every fork pull request of somebody outside needs an approval before its workflows run. Not for the events of
+ * `privileged`, which never wait for one. */
+export const forkApproval = (privileged: string): string =>
+    `MATCH (v:Node {id: $sink}), (w:Node {type: 'Workflow'}), ${settings("forkPullRequestApproval", "all_external_contributors")} AND w.file = v.file AND NOT ${privileged} RETURN rs.id AS id, 'guard' AS kind, 'workflows of fork pull requests wait for an approval (all external contributors)' AS text`;

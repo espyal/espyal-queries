@@ -38,7 +38,7 @@ Espyal refuses a pack inside the repository it scans.
 `package.json` declares what the pack needs:
 
 ```json
-"espyal": { "queryApi": 1, "graphSchema": [8] }
+"espyal": { "queryApi": 1, "graphSchema": [9] }
 ```
 
 Espyal refuses to run a pack whose `queryApi` differs from its own or whose `graphSchema` list lacks the graph's schema

@@ -123,16 +123,17 @@ const GATE_FIELDS = [
  * node), usable after the clauses that bind `j` or inside `EXISTS { }`, and `text`, a Cypher expression describing it.
  * A gate is on the job or on a job it `needs` (transitively): a job `environment:` key; `on.pull_request_target.types`
  * containing `labeled`; an `if:` reading a label, a review state or a comment/issue body; `issue_comment` with an
- * `if:` reading `github.event.issue.pull_request`. Environment reviewers and label permissions are repository
- * settings, so a gate is evidence, never proof (Q13). */
+ * `if:` reading `github.event.issue.pull_request`. Label permissions are repository settings, and so are environment
+ * reviewers unless the graph was built with them, so a gate is evidence, never proof. An environment known to need no
+ * approval is no gate. */
 export const approvalGates = (j: string): { match: string; text: string }[] => {
     const needs = `(${j})-[:DEPENDS_ON*0..8]->(gj:Node {type: 'Job'})`;
     const reads = (fields: string) =>
         `EXISTS { MATCH (ge:Node {type: 'Expression'})-[:READS]->(gp:Node {type: 'ContextProperty'}) WHERE ${inside("ge", "g")} AND gp.name ${fields} }`;
     return [
         {
-            match: `MATCH ${needs}-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(:Node {type: 'YAMLMap'})-[:SON]->(g:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'environment'})`,
-            text: "'environment: (deployment protection rules, if configured)'",
+            match: `MATCH ${needs}-[:DERIVED_FROM]->(:Node {type: 'Pair'})-[:HAS_VALUE]->(:Node {type: 'YAMLMap'})-[:SON]->(g:Node {type: 'Pair'})-[:HAS_KEY]->(:Node {type: 'Scalar', value: 'environment'}), (gj)-[:USES_ENVIRONMENT]->(de:Node) WHERE de.value <> 'none'`,
+            text: "CASE de.value WHEN 'reviewers' THEN concat('environment ', de.name, ' needs a reviewer') WHEN 'custom' THEN concat('environment ', de.name, ' has a custom protection rule') ELSE 'environment: (deployment protection rules, if configured)' END",
         },
         {
             match: `MATCH ${node("gw", "Workflow")}-[:HAS_JOB]->(${j}), (gw)-[:HAS_TRIGGER]->(g:Node {name: 'pull_request_target'}) WHERE EXISTS { MATCH (gl:Node {type: 'Scalar', value: 'labeled'}) WHERE ${inside("gl", "g")} }`,

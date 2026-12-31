@@ -1,11 +1,12 @@
 // Validate the pack, compile every query, then run each rule on its test repositories: tests/<rule-id>/pos-<case>/
 // must be reported, neg-<case>/ must not (a neg-<case> named like a pos-<case> is that case's patched control, and every
 // rule needs one). Optional <case>.expect.json: the exact findings, as sorted "file:line" strings ("file:line
-// [suppressed]" for a finding a barrier suppresses). `npm test -- <rule-id>...` runs only these rules.
+// [suppressed]" for a finding a barrier suppresses). Optional <case>.settings.json: the repository's settings on GitHub;
+// a finding they block does not count as reported ("file:line [blocked]"). `npm test -- <rule-id>...` runs only these rules.
 import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkCypher, loadQueryPack, openRepository, runRules, selectRules } from "espyal";
+import { checkCypher, loadQueryPack, openRepository, parseSettings, runRules, selectRules } from "espyal";
 
 const root = new URL("..", import.meta.url).pathname;
 const pack = await loadQueryPack(root);
@@ -28,7 +29,8 @@ for (const id of only.filter((id) => !pack.rules.some((r) => r.id === id))) {
 }
 let ran = 0;
 let casesRun = 0;
-const where = (f) => `${f.location.file}:${f.location.startLine}${f.suppression ? " [suppressed]" : ""}`;
+const where = (f) =>
+    `${f.location.file}:${f.location.startLine}${f.suppression ? " [suppressed]" : ""}${f.blockedBy ? " [blocked]" : ""}`;
 for (const rule of pack.rules) {
     if (only.length && !only.includes(rule.id)) continue;
     ran++;
@@ -52,11 +54,13 @@ for (const rule of pack.rules) {
     const { rules, report } = selectRules(pack.rules, rule.id);
     for (const name of cases) {
         casesRun++;
-        const target = await openRepository(join(dir, name));
+        const settingsFile = join(dir, `${name}.settings.json`);
+        const settings = existsSync(settingsFile) ? parseSettings(readFileSync(settingsFile, "utf-8")) : undefined;
+        const target = await openRepository(join(dir, name), { settings });
         try {
             const res = await runRules(target, rules, { report });
             const mine = res.findings.filter((f) => f.ruleId === rule.id);
-            const fired = mine.some((f) => !f.suppression);
+            const fired = mine.some((f) => !f.suppression && !f.blockedBy);
             const expectFile = join(dir, `${name}.expect.json`);
             const expect = existsSync(expectFile) ? JSON.parse(readFileSync(expectFile, "utf-8")).sort() : null;
             const got = mine.map(where).sort();

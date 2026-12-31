@@ -1,5 +1,6 @@
 import type { EsqGraphRule } from "espyal/query";
 import { inTransitiveFile, inWorkflowFile, unpinnedUse } from "../../lib/policy.esq";
+import { shaPinningRequired } from "../../lib/settings.esq";
 
 export default {
     id: "dependencies/unpinned-action",
@@ -21,6 +22,7 @@ export default {
     match: {
         cypher: `${unpinnedUse(false)} AND ${inWorkflowFile("s")} AND NOT ${inTransitiveFile("s")} RETURN v.id AS id, v.value AS kind`,
     },
+    interceptors: [shaPinningRequired],
     limitations: [
         "Whether a full SHA exists in the action's own repository rather than only in a fork network (impostor commit, T-DEP-03) is not checked: no network.",
     ],

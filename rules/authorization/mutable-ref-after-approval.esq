@@ -57,7 +57,7 @@ export default {
     ],
     accept: "possible",
     limitations: [
-        "Approval gates are recognised in the workflow (labeled type filter, environment:, if: on a label, review state or comment command, in the job or a job it needs); whether an environment really has required reviewers is a repository setting.",
+        "Approval gates are recognised in the workflow (labeled type filter, environment:, if: on a label, review state or comment command, in the job or a job it needs); whether an environment really has required reviewers is known only in a scan with the repository's settings.",
         "A head SHA looked up at run time (gh pr view, the API) is treated as mutable: it is read after the approval.",
         "A command word alone (an if: on the comment or issue body) is not an approval and is not reported here (untrusted-checkout/comment-triggered reports the execution); a commenter association check counts as one. Code-origin checks on the sink's step or job (same head repository, author allowlist, author association) suppress the finding.",
         "Execution evidence and git/gh fetch handling as in the untrusted-checkout rules.",

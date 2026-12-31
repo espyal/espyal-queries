@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0
+
+Needs espyal 0.6.0 (graph schema 9). Older engines refuse this pack, and espyal 0.6.0 refuses older packs: upgrade both.
+
+All of this needs a scan with the repository's settings (`espyal scan --github`). Without them, nothing changes.
+
+- An `environment:` that needs no approval no longer counts as an approval gate: it does not lower the confidence of a
+  finding, and `authorization/mutable-ref-after-approval` does not report it. One with reviewers is named as such.
+- `permissions/undeclared-permissions` and `permissions/write-in-untrusted-job` are suppressed when the repository's
+  default token permissions are read-only, and say so when they are not.
+- `dependencies/unpinned-action`, `unpinned-first-party-action` and `unpinned-transitive-action` are suppressed for
+  actions where the repository requires pinning.
+- `runners/self-hosted-on-public-trigger` has a lower confidence when every outside contributor's pull request waits for
+  an approval.
+- Tests can have settings: `<case>.settings.json`.
+
 ## 0.5.0
 
 Needs espyal 0.5.0 (graph schema 8). Older engines refuse this pack, and espyal 0.5.0 refuses older packs: upgrade both.
