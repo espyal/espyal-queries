@@ -3,7 +3,8 @@
 // staged with its files moved apart (workflows to .github/workflows/c<i>__<name>, every other file to c<i>/<path>,
 // top-level workflow `name:` to c<i>__<name>) and its local links rewritten to follow (`uses: ./…`, script paths,
 // `workflow_run.workflows`, `workflow:` inputs); static artifact names and cache keys get a c<i>- prefix, since both are
-// repository-wide namespaces that would join unrelated cases. The full pack runs on each staged case alone and on all
+// repository-wide namespaces that would join unrelated cases. A case with a tool's configuration at its root (package.json,
+// Makefile) gets `defaults.run.working-directory` instead of rewritten paths: `npm run x` names no path to rewrite. The full pack runs on each staged case alone and on all
 // of them merged into one repository, recording every query the engine runs. Compared, lost and added alike:
 //   - relocation: a staged case keeps the original's node types, typed edges and test outcome (else it is excluded);
 //   - ids: every node of a staged case is in the merged graph with its id, type and range (so rows compare by id);
@@ -17,7 +18,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { cypherParams, generate, loadQueryPack, NODE, openRepository, runRules } from "espyal";
+import { cypherParams, generate, isCommandConfig, loadQueryPack, NODE, openRepository, runRules } from "espyal";
 
 const root = new URL("..", import.meta.url).pathname;
 // `--worker <tmp> <k> <n>`: cases k, k+n, … against the merged repository staged in <tmp>.
@@ -44,7 +45,7 @@ const isWorkflow = (p) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const unquote = (s) => s.replace(/^(['"])(.*)\1$/, "$2");
 /** Case `tag`'s staged paths, and a rewrite of each of its texts so that its local references follow them. */
-function stager(tag, files, read) {
+function stager(tag, files, read, rooted = false) {
     const to = (p) => (isWorkflow(p) ? `.github/workflows/${tag}__${basename(p)}` : `${tag}/${p}`);
     const links = new Map(); // a path as written -> its staged form
     const names = new Map(); // a workflow_run.workflows entry -> its staged form
@@ -55,7 +56,7 @@ function stager(tag, files, read) {
             const name = /^name:[ \t]*(.*?)[ \t]*$/m.exec(read(p))?.[1];
             if (name) names.set(unquote(name), `${tag}__${unquote(name)}`);
         } else {
-            links.set(p, to(p));
+            if (!rooted) links.set(p, to(p));
             if (/(^|\/)action\.ya?ml$/.test(p) && dirname(p) !== ".") links.set(dirname(p), to(dirname(p)));
         }
     // Whole path tokens only (not a remote `owner/repo/<path>@ref`); one pass, so nothing is rewritten twice.
@@ -159,20 +160,30 @@ for (const cat of readdirSync(join(root, "tests")).sort())
                 const dir = join(root, "tests", cat, slug, c.name);
                 cases.push({ name: `${cat}/${slug}/${c.name}`, dir, files: walk(dir).sort() });
             }
+/** Whether commands find the configuration of their tool at the root, which staging moves; and the default that follows it. */
+const isRooted = (files) => files.some((p) => !p.includes("/") && isCommandConfig(p));
+const startingIn = (dir) => `\ndefaults:\n  run:\n    working-directory: ${dir}\n`;
 const tmp = worker?.tmp ?? mkdtempSync(join(tmpdir(), "esq-diff-"));
 const mergedDir = join(tmp, "merged");
 cases.forEach((c, i) => {
     c.tag = `c${i}`;
     c.staged = join(tmp, c.tag);
-    const s = stager(c.tag, c.files, (p) => readFileSync(join(c.dir, p), "utf8"));
+    const rooted = isRooted(c.files);
+    const s = stager(c.tag, c.files, (p) => readFileSync(join(c.dir, p), "utf8"), rooted);
+    // What the staged graph is compared with: the case, with the same default where one was added.
+    c.plain = rooted ? join(tmp, `${c.tag}-plain`) : c.dir;
     c.back = new Map(c.files.map((p) => [s.to(p), p]));
     if (!worker)
         for (const p of c.files) {
-            const text = s.rewrite(p, readFileSync(join(c.dir, p), "utf8"));
-            for (const d of [c.staged, mergedDir]) {
-                mkdirSync(dirname(join(d, s.to(p))), { recursive: true });
-                writeFileSync(join(d, s.to(p)), text);
-            }
+            const own = readFileSync(join(c.dir, p), "utf8");
+            const starts = (dir) => (rooted && isWorkflow(p) ? startingIn(dir) : "");
+            const text = s.rewrite(p, own) + starts(c.tag);
+            const put = (path, content) => {
+                mkdirSync(dirname(path), { recursive: true });
+                writeFileSync(path, content);
+            };
+            for (const d of [c.staged, mergedDir]) put(join(d, s.to(p)), text);
+            if (rooted) put(join(c.plain, p), own + starts("."));
         }
 });
 const caseOf = (file) => {
@@ -267,7 +278,7 @@ if (worker) {
         // Relocation: staging must keep the graph's shape (node types, typed edges) and the case's test outcome
         // (as scripts/test.mjs decides it); a case that does not is excluded from the comparison.
         const lost = [];
-        const [a, b] = [shape(generate(c.dir).graph), shape(generate(c.staged).graph)];
+        const [a, b] = [shape(generate(c.plain).graph), shape(generate(c.staged).graph)];
         for (const k of new Set([...a.keys(), ...b.keys()]))
             if (a.get(k) !== b.get(k)) lost.push(`${k} ${a.get(k) ?? 0} -> ${b.get(k) ?? 0}`);
         const st = await analyse(c.staged);
