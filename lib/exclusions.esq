@@ -49,16 +49,17 @@ export const xNoOutputHop = `MATCH (src:Node {id: $source}) WHERE NOT ${onPath(o
 // One token per hop of `$path` (index i: from node i to node i + 1): `m:<name>` for a member read (`m:?` when the name
 // is not a literal: a computed or modelled member), `v` a copy, `s` a store into a container, `t` anything else. A
 // JavaScript member read names its property by the MemberExpression's `property` child (a numeric literal index as
-// `*`) or, destructured, by the key of the ObjectProperty whose value it is.
+// `*`) or, destructured, by the key of the ObjectProperty whose value it is. `IN $path` changes no result: without it
+// LadybugDB pairs all nodes of the graph with each other, which fills its memory on large repositories.
 const hopKind = (k: string) => `EXISTS { MATCH (a)-[hr:FLOWS_TO]->(b) WHERE ${prop("hr", "kind", k)} }`;
 const hopTokens = `UNWIND range(1, size($path) - 1) AS i
-MATCH (a:Node), (b:Node) WHERE a.id = list_extract($path, i) AND b.id = list_extract($path, i + 1)
+MATCH (a:Node), (b:Node) WHERE a.id IN $path AND b.id IN $path AND a.id = list_extract($path, i) AND b.id = list_extract($path, i + 1)
 WITH sname, i, b.id AS bid, b.type AS bt, b.props AS bp, CASE WHEN ${hopKind("member")} THEN 'm' WHEN ${hopKind("value")} THEN 'v' WHEN ${hopKind("store")} THEN 's' ELSE 't' END AS hk
-OPTIONAL MATCH (mx:Node)-[sp:SON]->(pn:Node) WHERE mx.id = bid AND bt = 'MemberExpression' AND sp.key = 'property'
+OPTIONAL MATCH (mx:Node)-[sp:SON]->(pn:Node) WHERE mx.id IN $path AND mx.id = bid AND bt = 'MemberExpression' AND sp.key = 'property'
 WITH sname, i, bid, bt, hk, CASE WHEN pn IS NULL THEN '?' WHEN NOT bp CONTAINS '"computed":true' THEN pn.name WHEN pn.type = 'NumericLiteral' THEN '*' WHEN pn.type = 'StringLiteral' THEN pn.value ELSE '?' END AS mp
-OPTIONAL MATCH (h:Node)-[sv:SON]->(bv:Node) WHERE bv.id = bid AND bt = 'Identifier' AND h.type = 'ObjectProperty' AND sv.key = 'value' AND NOT h.props CONTAINS '"computed":true'
+OPTIONAL MATCH (h:Node)-[sv:SON]->(bv:Node) WHERE bv.id IN $path AND bv.id = bid AND bt = 'Identifier' AND h.type = 'ObjectProperty' AND sv.key = 'value' AND NOT h.props CONTAINS '"computed":true'
 WITH sname, i, bt, hk, mp, h.id AS hid
-OPTIONAL MATCH (hn:Node)-[sk:SON]->(kn:Node) WHERE hn.id = hid AND sk.key = 'key'
+OPTIONAL MATCH (hn:Node)-[sk:SON]->(kn:Node) WHERE hn.type = 'ObjectProperty' AND hn.id = hid AND sk.key = 'key'
 WITH sname, i, CASE WHEN hk <> 'm' THEN hk WHEN bt = 'MemberExpression' THEN concat('m:', mp) WHEN kn.name IS NOT NULL THEN concat('m:', kn.name) ELSE 'm:?' END AS tok`;
 
 // The member path the hop tokens spell, folded left: member names are appended; copies are skipped; any other hop ends

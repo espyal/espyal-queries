@@ -29,7 +29,7 @@ jobs:
               with:
                   persist-credentials: false
                   repository: espyal/espyal
-                  ref: 2e9c83d77a9817a6acf46539bafc43449e310fc6 # dev, 0.7.0: v0.7.0 once it is released
+                  ref: 6f3e40dd5fcdb5d2f1c6d27f6f338dac7fcf2fe0 # v0.7.1
                   path: espyal
             - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:

@@ -6,7 +6,7 @@
 // "Mitigating the risks of untrusted code checkout".
 import type { EsqSelector } from "espyal/query";
 import { str, strs } from "./cypher.esq";
-import { approvalGates, dispatchApproval, inside, usesValue } from "./contexts.esq";
+import { approvalGates, dispatchApproval, inside, onceEach, usesValue } from "./contexts.esq";
 import { GH_SCALAR, ghTyped } from "./sources.esq";
 import { runsRepositoryCode } from "./catalogs.esq";
 
@@ -237,5 +237,5 @@ RETURN st.id AS id, 'checkout-guard' AS kind, 'actions/checkout v4.4.0 refuses f
  * the settings that make a gate effective are not in the repository (Q13). */
 export const gateGuards: string[] = approvalGates("j").map(
     (g) =>
-        `MATCH (s:Node {id: $sink}), (j:Node {type: 'Job'}) WHERE ${inside("s", "j")} ${g.match} RETURN g.id AS id, 'guard' AS kind, concat('approval gate: ', ${g.text}) AS text`
+        `MATCH (s:Node {id: $sink}), (j:Node {type: 'Job'}) WHERE ${inside("s", "j")} ${onceEach("j")} ${g.match} RETURN g.id AS id, 'guard' AS kind, concat('approval gate: ', ${g.text}) AS text`
 );

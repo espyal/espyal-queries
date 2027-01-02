@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.1
+
+Works with espyal 0.7.0 and later.
+
+- Much faster on large repositories: the checks for approval gates, for conditions on accounts and for members of the
+  event are several times faster.
+- `injection/output-to-code` and the rules that build on it no longer fail on large repositories because the database
+  runs out of memory.
+- Findings do not change.
+
 ## 0.7.0
 
 Needs espyal 0.7.0. Older engines refuse this pack.

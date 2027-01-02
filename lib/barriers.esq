@@ -112,14 +112,16 @@ RETURN DISTINCT first.id AS id, 'prefix' AS kind, 'the argument starts with lite
 /** `MATCH … WITH g, op`: each condition `g` of the sink's step or job, and each comparison `op` that every true branch
  * of it implies: `op` is reached from the expression's root through `&&` and parentheses only, so no `||` or `!` can
  * make the condition true without it. A condition on a job the sink's job `needs` is not counted. Split by WITH
- * (LadybugDB filter bug, F3). */
+ * (LadybugDB filter bug, F3). LadybugDB starts the recursion from every node that the conditions on `root` alone allow,
+ * so they name the types a comparison can be in or under (20 times faster than without). */
 const conjuncts = (
     carry = ""
 ) => `MATCH (s:Node {id: $sink}), (x:Node) WHERE x.type IN ['Step', 'Job'] AND ${inside("s", "x")}
 WITH DISTINCT ${carry}x MATCH (x)-[:HAS_CONDITION]->${node("g", "Condition")}-[:HAS_EXPRESSION]->(:Node)-[:CONTAINS]->(root:Node)
-WITH ${carry}g, root
-MATCH (root)-[:SON*0..8 (r, n | WHERE (n.type = 'Logical' AND n.name = '&&') OR n.type = 'Grouping')]->(op:Node)
-WHERE root.id = op.id OR (root.type = 'Logical' AND root.name = '&&') OR root.type = 'Grouping'
+WITH ${carry}g, root.id AS rootId
+MATCH (root:Node)-[:SON*0..8 (r, n | WHERE (n.type = 'Logical' AND n.name = '&&') OR n.type = 'Grouping')]->(op:Node)
+WHERE root.id = rootId AND root.language = 'github-actions-expression' AND root.type IN ['Logical', 'Grouping', 'Binary', 'FunctionCall']
+  AND (root.id = op.id OR (root.type = 'Logical' AND root.name = '&&') OR root.type = 'Grouping')
 WITH ${carry}g, op`;
 /** `MATCH` clause: `ref` an operand of `op` that refers to one of `fields`, `lv` another operand of `op`. */
 const operands = (fields: readonly string[]) =>

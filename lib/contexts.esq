@@ -66,6 +66,10 @@ export const triggeredBy = (w: string, events: readonly string[]): string =>
 export const inside = (x: string, o: string): string =>
     `(${x}.file = ${o}.file AND ${o}.startOffset <= ${x}.startOffset AND ${o}.endOffset >= ${x}.endOffset)`;
 
+/** Keep only `j`, each once, looked up again by its id: from a node bound this way LadybugDB follows `DEPENDS_ON*`
+ * outwards, from a node carried over by `WITH j` it joins the closure of every node in the graph (up to 20 times slower). */
+export const onceEach = (j: string): string => `WITH DISTINCT ${j}.id AS ${j}Id MATCH (${j}:Node {id: ${j}Id})`;
+
 /** `MATCH` clause binding `x` to a `$flagged` node (a primary location of a chained rule's finding) that runs in job
  * `j` (bound before): inside the job's span, or inside a local action a step of the job calls (one level). Findings in
  * script files or deeper actions do not map to a job. */

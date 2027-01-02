@@ -6,7 +6,7 @@
 // path: Interpolation props, transform edges).
 import { node, onPath, prop, strs } from "./cypher.esq";
 import { ACTOR_FIELDS, ASSOCIATION_FIELDS, AUTHOR_FIELD } from "./catalogs.esq";
-import { approvalGates, inside } from "./contexts.esq";
+import { approvalGates, inside, onceEach } from "./contexts.esq";
 
 /** Jobs and steps (variable `x`) whose conditions guard the finding: the step and job around the sink, and every job
  * holding a node of the witness path (a calling job of a composite action or reusable workflow, the producing job of
@@ -38,7 +38,7 @@ RETURN DISTINCT g.id AS id, 'guard' AS kind, concat('if: ', g.value) AS text`;
  * it a real gate are not visible (Q13). */
 export const iGate: string[] = approvalGates("j").map(
     (q) =>
-        `${guarding("j", ["Job"])} WITH DISTINCT j ${q.match} RETURN DISTINCT g.id AS id, 'gate' AS kind, ${q.text} AS text`
+        `${guarding("j", ["Job"])} ${onceEach("j")} ${q.match} RETURN DISTINCT g.id AS id, 'gate' AS kind, ${q.text} AS text`
 );
 
 /** I-GUARD and I-GATE: the interceptors every injection rule lists. */
